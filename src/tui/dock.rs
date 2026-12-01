@@ -124,6 +124,14 @@ const PANE_LABEL: &str = "feedr";
 /// Shells a restored pane may be sitting in (argv0 may carry a login `-`).
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "ksh", "nu"];
 
+/// How long a pane we typed the `exec` into may stay an idle shell before
+/// the line is typed again, and how many times a pane is typed into at most.
+const RESEND_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+const MAX_SENDS: u32 = 4;
+
+/// Panes `revive_sidebars` has typed the `exec` into: when, and how often.
+pub type Sent = std::collections::HashMap<String, (std::time::Instant, u32)>;
+
 /// Relaunch the sidebar in every pane a herdr restart left as a bare shell.
 ///
 /// herdr's session file records a plugin pane as only `{cwd, label}` — not
@@ -135,12 +143,17 @@ const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "ksh", "nu"];
 /// exec'd into the shell, keeping the pane's id and its slot in the layout;
 /// nothing is focused or moved.
 ///
-/// `sent` holds panes already relaunched by an earlier call: a shell still
-/// reading its rc files looks idle until it gets to our `exec`, and sending
-/// it twice would type the second line into the running sidebar.
+/// A line typed into a shell that is still starting up can vanish without
+/// a trace, so a pane stays a candidate until it carries the sidebar title.
+/// `sent` holds the panes already typed into. One that is still an idle
+/// shell `RESEND_AFTER` later is typed into again, unless its screen shows
+/// the line: an echoed line is queued behind the shell's rc files, and a
+/// second copy would be typed into the running sidebar.
 ///
-/// Returns `(revived, not_ready)` pane ids; `not_ready` are candidates whose
-/// foreground isn't an idle shell (yet).
+/// Returns `(sent_now, pending)` pane ids; `pending` are candidates left
+/// alone this pass (foreground isn't an idle shell, or the `exec` is still
+/// on its way).
+#[allow(clippy::too_many_arguments)]
 pub fn revive_sidebars(
     runner: &mut dyn Runner,
     herdr: &mut dyn Herdr,
@@ -148,7 +161,8 @@ pub fn revive_sidebars(
     plugin_root: &std::path::Path,
     exe: &std::path::Path,
     fit: bool,
-    sent: &mut std::collections::HashSet<String>,
+    sent: &mut Sent,
+    now: std::time::Instant,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let list = runner.run(&["pane", "list"])?;
     let v: Value = serde_json::from_str(&list).unwrap_or(Value::Null);
@@ -163,30 +177,57 @@ pub fn revive_sidebars(
                 .is_some_and(|cwd| same_dir(std::path::Path::new(cwd), plugin_root))
         })
         .filter_map(|e| Some(e.get("pane_id")?.as_str()?.to_string()))
-        .filter(|id| !sent.contains(id))
         .collect();
 
     // Leading space keeps the line out of shell history where the shell is
     // set up for that; single quotes survive a path with spaces.
     let exec_cmd = format!(" exec '{}' sidebar", exe.display());
-    let (mut revived, mut not_ready) = (Vec::new(), Vec::new());
+    let (mut sent_now, mut pending) = (Vec::new(), Vec::new());
     for pane_id in candidates {
         let idle = runner
             .run(&["pane", "process-info", "--pane", &pane_id])
             .is_ok_and(|out| is_idle_shell(&out));
         if !idle {
-            not_ready.push(pane_id);
+            pending.push(pane_id);
             continue;
         }
+        // `Some(true)` when the screen shows the `exec` line, `None` when it
+        // can't be read.
+        let mut on_screen = || {
+            runner
+                .run(&["pane", "read", "--source", "recent-unwrapped", &pane_id])
+                .ok()
+                .map(|screen| screen.contains(exec_cmd.trim_start()))
+        };
+        let sends = match sent.get(&pane_id) {
+            // Another run (the startup hook, or an earlier tab.focused hook)
+            // may have typed the line already: it is queued if it shows.
+            None if on_screen() == Some(true) => {
+                pending.push(pane_id);
+                continue;
+            }
+            None => 0,
+            Some(&(at, n)) => {
+                // A failed read counts as "the line is there": never retype blind.
+                if n >= MAX_SENDS
+                    || now.duration_since(at) < RESEND_AFTER
+                    || on_screen().unwrap_or(true)
+                {
+                    pending.push(pane_id);
+                    continue;
+                }
+                n
+            }
+        };
         runner.run(&["pane", "run", &pane_id, &exec_cmd])?;
-        sent.insert(pane_id.clone());
+        sent.insert(pane_id.clone(), (now, sends + 1));
         if fit {
             // Best-effort, like every other sizing path.
             let _ = fit_width(runner, herdr, cfg, &pane_id);
         }
-        revived.push(pane_id);
+        sent_now.push(pane_id);
     }
-    Ok((revived, not_ready))
+    Ok((sent_now, pending))
 }
 
 fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -817,7 +858,8 @@ mod tests {
 
     fn revive(
         runner: &mut FakeRunner,
-        sent: &mut std::collections::HashSet<String>,
+        sent: &mut Sent,
+        now: std::time::Instant,
     ) -> (Vec<String>, Vec<String>) {
         revive_sidebars(
             runner,
@@ -827,6 +869,7 @@ mod tests {
             std::path::Path::new("/plug/target/release/feedr"),
             false,
             sent,
+            now,
         )
         .unwrap()
     }
@@ -838,34 +881,97 @@ mod tests {
         let mut runner = FakeRunner::new(vec![
             Ok(restored_list().into()),
             Ok(proc_info("-zsh", 7, 7)),
-            Ok(String::new()), // pane run p1
+            Ok("me@host /plug % ".into()), // pane read p1
+            Ok(String::new()),             // pane run p1
             Ok(proc_info("vim", 9, 8)),
         ]);
-        let mut sent = Default::default();
-        let (revived, not_ready) = revive(&mut runner, &mut sent);
-        assert_eq!(revived, ["w1:p1"]);
-        assert_eq!(not_ready, ["w1:p5"]);
+        let mut sent = Sent::new();
+        let (sent_now, pending) = revive(&mut runner, &mut sent, std::time::Instant::now());
+        assert_eq!(sent_now, ["w1:p1"]);
+        assert_eq!(pending, ["w1:p5"]);
         assert_eq!(
             runner.calls,
             [
                 "pane list",
                 "pane process-info --pane w1:p1",
+                "pane read --source recent-unwrapped w1:p1",
                 "pane run w1:p1  exec '/plug/target/release/feedr' sidebar",
                 "pane process-info --pane w1:p5",
             ]
         );
     }
 
+    /// A second pass over p1, typed into `ago` earlier and still an idle
+    /// shell, whose screen reads `screen`.
+    fn second_pass(ago: u64, sends: u32, screen: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let then = now - std::time::Duration::from_secs(ago);
+        let mut sent = Sent::from([("w1:p1".to_string(), (then, sends))]);
+        let mut runner = FakeRunner::new(vec![
+            Ok(restored_list().into()),
+            Ok(proc_info("-zsh", 7, 7)),
+            Ok(screen.into()), // pane read p1, when it gets that far
+        ]);
+        let (sent_now, pending) = revive(&mut runner, &mut sent, now);
+        (sent_now, pending, runner.calls)
+    }
+
     #[test]
-    fn revive_never_sends_twice_to_a_pane_still_starting_its_shell() {
-        // Second pass: p1 still looks like an idle shell (rc files running,
-        // our exec not reached yet) but was already sent to.
-        let mut sent = std::collections::HashSet::from(["w1:p1".to_string()]);
-        let mut runner =
-            FakeRunner::new(vec![Ok(restored_list().into()), Ok(proc_info("vim", 9, 8))]);
-        let (revived, _) = revive(&mut runner, &mut sent);
-        assert!(revived.is_empty());
+    fn revive_types_again_into_a_shell_that_lost_the_line() {
+        let (sent_now, _, calls) = second_pass(5, 1, "me@host /plug % ");
+        assert_eq!(sent_now, ["w1:p1"]);
+        assert!(calls.contains(&"pane read --source recent-unwrapped w1:p1".to_string()));
+        assert_eq!(
+            calls.iter().filter(|c| c.starts_with("pane run")).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn revive_leaves_a_line_another_run_typed() {
+        // A fresh run (empty `sent`) over a shell whose screen already shows
+        // the line, typed by an earlier hook run and queued behind rc files.
+        let mut runner = FakeRunner::new(vec![
+            Ok(restored_list().into()),
+            Ok(proc_info("-zsh", 7, 7)),
+            Ok(" exec '/plug/target/release/feedr' sidebar".into()),
+            Ok(proc_info("vim", 9, 8)),
+        ]);
+        let mut sent = Sent::new();
+        let (sent_now, pending) = revive(&mut runner, &mut sent, std::time::Instant::now());
+        assert!(sent_now.is_empty());
+        assert_eq!(pending, ["w1:p1", "w1:p5"]);
         assert!(!runner.calls.iter().any(|c| c.starts_with("pane run")));
+    }
+
+    #[test]
+    fn revive_types_into_a_fresh_shell_whose_screen_cannot_be_read() {
+        let mut runner = FakeRunner::new(vec![
+            Ok(restored_list().into()),
+            Ok(proc_info("-zsh", 7, 7)),
+            Err(anyhow::anyhow!("pane read failed")),
+            Ok(String::new()), // pane run p1
+            Ok(proc_info("vim", 9, 8)),
+        ]);
+        let mut sent = Sent::new();
+        let (sent_now, _) = revive(&mut runner, &mut sent, std::time::Instant::now());
+        assert_eq!(sent_now, ["w1:p1"]);
+    }
+
+    #[test]
+    fn revive_never_types_twice_while_the_line_is_queued_or_fresh() {
+        // Echoed: the shell will reach it once its rc files finish.
+        let (sent_now, pending, _) =
+            second_pass(5, 1, " exec '/plug/target/release/feedr' sidebar");
+        assert!(sent_now.is_empty());
+        assert_eq!(pending[0], "w1:p1");
+        // Typed a moment ago: the screen isn't even read.
+        let (sent_now, _, calls) = second_pass(1, 1, "");
+        assert!(sent_now.is_empty());
+        assert!(!calls.iter().any(|c| c.starts_with("pane read")));
+        // Out of attempts.
+        let (sent_now, _, _) = second_pass(5, MAX_SENDS, "");
+        assert!(sent_now.is_empty());
     }
 
     #[test]

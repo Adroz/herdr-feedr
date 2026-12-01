@@ -67,3 +67,10 @@ command = ["bash", "scripts/on-tab-created.sh"]
 [[startup]]
 platforms = ["linux", "macos"]
 command = ["bash", "scripts/on-startup.sh"]
+
+# Backstop for the startup hook: shells still starting when its wait runs out are
+# relaunched the next time a tab is focused. Serialised with it by scripts/revive-lock.sh.
+[[events]]
+on = "tab.focused"
+platforms = ["linux", "macos"]
+command = ["bash", "scripts/on-tab-focused.sh"]

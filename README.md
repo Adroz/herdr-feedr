@@ -36,7 +36,7 @@ herdr plugin link /path/to/herdr-feedr-sidebar
 Rebuild loop while iterating:
 
 1. Edit the code.
-2. `cargo build --release`. (Re-running `herdr plugin link <path>` re-runs `scripts/fetch-or-build.sh`, which installs the *released* binary for this version over your build; set `FEEDR_FROM_SOURCE=1` to make it build your checkout instead.)
+2. `cargo build --release`. (Re-running `herdr plugin link <path>` re-runs `scripts/fetch-or-build.sh`, which installs the *released* binary for this version over your build; set `FEEDR_FROM_SOURCE=1` to make it build your checkout instead.) herdr reads `herdr-plugin.toml` only at link time, so a manifest change (a new hook, action or pane) does need that re-link: `FEEDR_FROM_SOURCE=1 herdr plugin link <path>`.
 3. Restart the sidebars so they pick up the new binary — herdr doesn't hot-reload a running pane's process. `bash scripts/reload-feedr.sh` does steps 2–3 for every open sidebar in every tab (`--dry-run` to preview, `--tab <id>` for one tab); or close and reopen a single one by hand (`toggle-feedr` twice).
 
 `herdr plugin list` shows whether herdr-feedr loaded, with its pane and both actions.

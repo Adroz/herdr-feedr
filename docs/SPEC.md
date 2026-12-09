@@ -255,4 +255,10 @@ _Not built yet._
 
 ### 10.13 Stacked placement ([#76](https://github.com/Adroz/herdr-feedr/issues/76))
 
-_Not built yet._
+**Placement.** The threads panel goes in its own pane (`feedr threads`, §10.2) or stacked above the feed in the feed sidebar pane (§3). `[threads] placement` in `config.toml` picks which the feed sidebar starts with: `"pane"` (the default: the feed alone) or `"stacked"`. Any other value is warned about and read as `"pane"`. In the feed sidebar, `t` switches between the stack and the feed alone at runtime, for that run only; the config key is read again at the next start. `feedr threads` ignores `t`. Stacking never calls herdr: it is drawn inside the one pane.
+
+**Stack.** Top to bottom: the threads panel (§10.2, unchanged), a one-row divider, then the whole feed sidebar (Today, list, Done row, toolbar, status row). The feed's modals still cover the whole pane. The collapsed rail (§3) shows the rail alone; expanding brings the stack back.
+
+**Focus.** One panel has the keys: the feed when the sidebar starts or `t` shows the stack. `Shift+Tab` moves the keys to the other panel, and a left click on a panel focuses it. The divider names the focused panel: `── ▲ threads ──` or `── ▼ feed ──`. Keys go to the focused panel's own map, so `a` creates a feed item when the feed has the keys and is attach (§10.6) when the threads do. `q` quits from either. Mouse events go to the panel under the pointer; a click in the threads panel only focuses it.
+
+**Divider.** Press on the divider and drag to move it; it moves with the pointer and stays where it is released. Each panel keeps at least 3 rows (threads) and 5 rows (feed) while the pane has room. The position is kept as the threads panel's share of the pane's height, so it survives a resize, `t` hiding the stack, and a restart: it is written on release to `sidebar-state.json` in feedr's config dir (`{"divider": 0.35}`). A missing or unreadable file starts the divider at half the height.

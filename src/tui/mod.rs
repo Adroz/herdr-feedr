@@ -15,6 +15,7 @@ pub mod modal;
 mod reload_tests;
 pub mod selection;
 pub mod socket;
+pub mod stack;
 #[cfg(test)]
 pub mod test_util;
 pub mod theme;
@@ -92,12 +93,30 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let _watcher = watch::spawn(&feed_path, tx.clone())
         .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", feed_path.display()))?;
+    // The threads panel can be stacked above the feed (SPEC §10.13). A
+    // threads dir that can't be watched leaves the panel unwatched, never
+    // the feed sidebar down.
+    let store = crate::thread::store::Store::from_env();
+    let _threads_watcher = watch::spawn_dir(
+        store.dir(),
+        |p| p.extension().is_some_and(|e| e == "json"),
+        || AppEvent::ThreadsChanged,
+        tx.clone(),
+    )
+    .ok();
     socket::spawn_event_thread(socket::socket_path_from_env(), tx.clone());
-    let app = App::new(
+    let mut app = App::new(
         feed_path,
         cfg,
         Box::new(socket::UnixSocketClient::from_env()),
     );
+    let config_dir = crate::config::default_config_dir();
+    let placement = crate::config::load_threads_config(&config_dir).placement();
+    app.threads = Some(threads::ThreadsPanel::new(store));
+    app.stack = Some(stack::Stack::load(
+        placement == crate::config::Placement::Stacked,
+        config_dir.join(stack::STATE_FILE),
+    ));
     run_app(app, rx, dock::PANE_TITLE_MARKER)
 }
 
@@ -263,10 +282,12 @@ where
         let size = terminal.size()?;
         if app.modal_active() {
             app.handle_modal_event(ev, (size.width, size.height));
-        } else if app.threads.is_some() {
-            threads::handle_event(app, &ev);
-        } else if let Some(action) = input::translate(&ev, app, (size.width, size.height)) {
-            app.apply(action);
+        } else {
+            stack::handle_event(
+                app,
+                &ev,
+                ratatui::layout::Rect::new(0, 0, size.width, size.height),
+            );
         }
     }
     terminal.draw(|f| draw(f, app))?;
@@ -277,13 +298,9 @@ where
     })
 }
 
-/// Draw the threads panel when the app hosts one, else the feed.
+/// Draw the feed, the threads panel, or both stacked (`stack::draw`).
 fn draw(f: &mut ratatui::Frame, app: &mut App) {
-    if app.threads.is_some() {
-        threads::view::draw(f, f.area(), app);
-    } else {
-        view::draw(f, app);
-    }
+    stack::draw(f, app);
 }
 
 fn event_loop<B, H>(

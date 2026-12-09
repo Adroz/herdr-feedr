@@ -221,7 +221,8 @@ fn branch(e: &FactEntry) -> Option<&str> {
 }
 
 /// What counts as new activity on a piece of evidence: who is asked to
-/// review it, and the newest comment that mentions me.
+/// review it, and the newest comment that mentions me (a `mention` fact, or
+/// a ticket card's `comment-for-me`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Activity {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -236,7 +237,10 @@ impl Activity {
         for f in e.map(|e| e.facts.as_slice()).unwrap_or_default() {
             match f {
                 Fact::Review { requested, .. } => a.requested.extend(requested.iter().cloned()),
-                Fact::Mention { at } => a.mention_at = a.mention_at.max(Some(*at)),
+                // A card comment for me is a mention too.
+                Fact::Mention { at } | Fact::CommentForMe { at, .. } => {
+                    a.mention_at = a.mention_at.max(Some(*at))
+                }
                 _ => {}
             }
         }

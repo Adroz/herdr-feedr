@@ -485,3 +485,29 @@ fn a_thread_with_a_branch_tag_has_a_diff_and_needs_a_gate_to_be_done() {
         .failure()
         .stderr(contains("has no passed gate"));
 }
+
+/// A ticket card's newest comment for me is new activity too (SPEC §10.6).
+#[test]
+fn a_dismissed_ticket_comes_back_on_a_new_comment_for_me() {
+    let home = tempfile::tempdir().unwrap();
+    let card = |comment_at: Option<&str>| {
+        let mut facts = vec![json!({"fact": "section", "name": "Doing", "done": false})];
+        if let Some(at) = comment_at {
+            facts.push(json!({"fact": "comment-for-me", "by": "Sam", "at": at}));
+        }
+        json!({"ticket:1200": {
+            "source": "tickets", "fetched_at": "2026-12-09T09:58:00+11:00",
+            "title": "Fix the login loop", "facts": facts,
+        }})
+    };
+    seed_facts(home.path(), card(Some("2026-12-08T09:00:00+11:00")));
+    ok(thread(home.path()).args(["dismiss", "ticket:1200"]));
+    assert!(unclaimed(home.path()).is_empty());
+    seed_facts(home.path(), card(Some("2026-12-08T09:00:00+11:00")));
+    assert!(
+        unclaimed(home.path()).is_empty(),
+        "same comment: still hidden"
+    );
+    seed_facts(home.path(), card(Some("2026-12-09T09:30:00+11:00")));
+    assert_eq!(unclaimed(home.path()), ["ticket:1200"]);
+}

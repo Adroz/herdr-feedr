@@ -2,6 +2,7 @@
 //! feature fills in its own arm; verbs not built yet are hidden from help
 //! and fail with "not built yet".
 
+use super::priorities::{self, Priorities};
 use super::resolve::{self, Context};
 use super::store::Store;
 use super::{clock, Author, ClaimedState, Entry, Evidence, GateCheck, GateOutcome, Thread, Time};
@@ -29,8 +30,8 @@ pub enum ThreadCmd {
         /// The thread's scratch dir
         #[arg(long)]
         scratch_dir: Option<PathBuf>,
-        /// The priority slug the thread serves
-        #[arg(long, hide = true)]
+        /// The priority slug the thread serves, from the priorities list
+        #[arg(long)]
         priority: Option<String>,
         /// Report as kind:session-id (resolved like `feedr whoami` when omitted)
         #[arg(long)]
@@ -91,7 +92,7 @@ pub enum ThreadCmd {
         #[arg(long)]
         tag: Vec<String>,
         /// Only threads serving this priority slug
-        #[arg(long, hide = true)]
+        #[arg(long)]
         priority: Option<String>,
         /// Only threads done on or after this date (YYYY-MM-DD)
         #[arg(long, hide = true)]
@@ -186,7 +187,6 @@ pub enum Field {
     Goal,
     Tags,
     ScratchDir,
-    #[value(hide = true)]
     Priority,
 }
 
@@ -232,10 +232,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             priority,
             agent,
         } => {
-            if priority.is_some() {
-                return not_built("start --priority", "10.11");
-            }
             let goal = one_line(&goal, "goal")?;
+            if let Some(p) = &priority {
+                priorities::check(p)?;
+            }
             let author = author(agent.as_deref(), false)?;
             let report = check_report(String::new(), state, narrative)?;
             let now = clock::now()?;
@@ -243,6 +243,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             let id = store.new_id(&lock, &goal)?;
             let mut t = Thread::new(id.clone(), goal, now);
             t.tags = tags;
+            t.priority = priority;
             t.scratch_dir = scratch_dir;
             append_report(&mut t, report, now, &author);
             store.save(&lock, &t)?;
@@ -300,7 +301,14 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                     [dir] => t.scratch_dir = Some(PathBuf::from(dir)),
                     _ => bail!("scratch-dir takes one path"),
                 },
-                Field::Priority => return not_built("set priority", "10.11"),
+                Field::Priority => match values.as_slice() {
+                    [] => t.priority = None,
+                    [slug] => {
+                        priorities::check(slug)?;
+                        t.priority = Some(slug.clone());
+                    }
+                    _ => bail!("priority takes one slug"),
+                },
             }
             store.save(&lock, &t)?;
         }
@@ -342,9 +350,6 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             done_since,
             archived,
         } => {
-            if priority.is_some() {
-                return not_built("list --priority", "10.11");
-            }
             if done_since.is_some() || archived {
                 return not_built("list --done-since/--archived", "10.12");
             }
@@ -362,7 +367,11 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                     } else {
                         state.contains(&r.state)
                     };
-                    state_ok && tag.iter().all(|want| t.tags.contains(want))
+                    state_ok
+                        && tag.iter().all(|want| t.tags.contains(want))
+                        && priority
+                            .as_ref()
+                            .is_none_or(|p| t.priority.as_ref() == Some(p))
                 })
                 .collect();
             // Newest activity first.
@@ -537,6 +546,10 @@ fn show_text(t: &Thread, ctx: &Context) -> String {
     }
     if !t.tags.is_empty() {
         let _ = writeln!(out, "tags: {}", t.tags.join(", "));
+    }
+    if let Some(p) = &t.priority {
+        let list = Priorities::read_or_empty(priorities::configured_path().as_deref());
+        let _ = writeln!(out, "priority: {}", list.describe(p));
     }
     if let Some(d) = &t.scratch_dir {
         let _ = writeln!(out, "scratch dir: {}", d.display());

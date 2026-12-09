@@ -14,12 +14,20 @@
 #
 # No `--fit`: no client may be attached yet, so the tab width herdr reports can be its
 # headless default rather than the real window's. `--wait` covers shells that are still
-# reading their rc files when the hook fires.
+# reading their rc files when the hook fires; it returns as soon as none are left. A cold
+# boot with ~35 tabs took longer than 120 s for every shell to go idle, so shells left
+# over when the wait runs out are picked up by on-tab-focused.sh.
+#
+# The puller starts before the lock is taken, so it starts even when another run holds
+# the lock and this hook exits without reviving. No `exec`: the lock (revive-lock.sh)
+# is released when this script exits.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 feedr_bin="${FEEDR_BIN_PATH:-$script_dir/../target/release/feedr}"
+. "$script_dir/revive-lock.sh"
 
 nohup "$feedr_bin" thread puller </dev/null >/dev/null 2>&1 &
 
-exec "$feedr_bin" revive-sidebars --wait 20
+take_revive_lock || { echo "revive-sidebars: another run holds the lock"; exit 0; }
+"$feedr_bin" revive-sidebars --wait 300

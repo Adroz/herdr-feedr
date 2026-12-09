@@ -120,12 +120,13 @@ enum Cmd {
     },
     /// Internal: relaunch the sidebar and the threads pane in panes a herdr
     /// restart restored as bare shells. Run by scripts/on-startup.sh (herdr-plugin.toml's
-    /// `[[startup]]` hook); safe to run by hand.
+    /// `[[startup]]` hook) and scripts/on-tab-focused.sh (its `tab.focused` hook), one
+    /// at a time under scripts/revive-lock.sh; safe to run by hand.
     #[command(hide = true)]
     ReviveSidebars {
-        /// Also size each revived sidebar to its configured width. Leave off
-        /// when no client may be attached: the tab width is then herdr's
-        /// headless default, not the real window's.
+        /// Also size each relaunched sidebar (not a threads pane) to its
+        /// configured width. Leave off when no client may be attached: the tab
+        /// width is then herdr's headless default, not the real window's.
         #[arg(long)]
         fit: bool,
         /// Keep polling this many seconds for restored shells that are still
@@ -304,9 +305,9 @@ pub fn run() -> Result<()> {
         let mut runner = crate::tui::dock::HerdrCli::from_env();
         let mut client = crate::tui::socket::UnixSocketClient::from_env();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(*wait);
-        let mut sent = std::collections::HashSet::new();
+        let mut sent = crate::tui::dock::Sent::new();
         loop {
-            let (revived, not_ready) = crate::tui::dock::revive_sidebars(
+            let (sent_now, pending) = crate::tui::dock::revive_sidebars(
                 &mut runner,
                 &mut client,
                 &cfg,
@@ -314,15 +315,19 @@ pub fn run() -> Result<()> {
                 &exe,
                 *fit,
                 &mut sent,
+                std::time::Instant::now(),
             )?;
-            for pane_id in &revived {
-                println!("revived pane {pane_id}");
+            for pane_id in &sent_now {
+                println!("relaunching sidebar in pane {pane_id}");
             }
-            if not_ready.is_empty() || std::time::Instant::now() >= deadline {
-                for pane_id in &not_ready {
-                    println!("left pane {pane_id} alone: not an idle shell");
+            // With a wait, a pane just typed into is checked again on the
+            // next pass: it is done once it carries a feedr title.
+            let settled = sent_now.is_empty() && pending.is_empty();
+            if settled || std::time::Instant::now() >= deadline {
+                for pane_id in &pending {
+                    println!("left pane {pane_id} alone: not an idle shell, or still starting");
                 }
-                println!("revive-sidebars: {} revived", sent.len());
+                println!("revive-sidebars: {} relaunched", sent.len());
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_secs(1));

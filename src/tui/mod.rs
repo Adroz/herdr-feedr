@@ -18,6 +18,7 @@ pub mod socket;
 #[cfg(test)]
 pub mod test_util;
 pub mod theme;
+pub mod threads;
 pub mod view;
 pub mod viewer;
 pub mod watch;
@@ -58,6 +59,12 @@ pub enum AppEvent {
     /// replaced stream's unread frames, a reconnect gap) may be lost.
     Subscribed,
     SocketDown,
+    /// A thread file changed (SPEC §10.2). Coalesced: the threads panel
+    /// reloads at most once per loop step.
+    ThreadsChanged,
+    /// The facts cache changed (SPEC §10.3). Handled as `ThreadsChanged`.
+    #[allow(dead_code)] // first sent by the facts watcher (SPEC §10.3)
+    FactsChanged,
 }
 
 /// Carried-forward acceptance criterion (Tasks 1-2 review): a feed that
@@ -86,11 +93,17 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     let _watcher = watch::spawn(&feed_path, tx.clone())
         .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", feed_path.display()))?;
     socket::spawn_event_thread(socket::socket_path_from_env(), tx.clone());
-    let mut app = App::new(
+    let app = App::new(
         feed_path,
         cfg,
         Box::new(socket::UnixSocketClient::from_env()),
     );
+    run_app(app, rx, dock::PANE_TITLE_MARKER)
+}
+
+/// Run `app` in this terminal until it quits, with `title` as the pane's
+/// terminal title (how dock, revive and auto-close find feedr panes).
+pub fn run_app(mut app: App, rx: mpsc::Receiver<AppEvent>, title: &'static str) -> Result<()> {
     app.reload();
     // Seed initial agent statuses synchronously (via the same Herdr trait
     // the rest of the app uses) so glyphs aren't blank for the ~seconds it
@@ -102,7 +115,7 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     }
 
     let mut terminal = ratatui::init();
-    let _ = reinit_terminal_commands(&mut std::io::stdout());
+    let _ = reinit_terminal_commands_titled(&mut std::io::stdout(), title);
     let res = event_loop(&mut terminal, &mut app, &rx, &mut CrosstermHost);
     let _ = teardown_terminal_commands(&mut std::io::stdout());
     ratatui::restore();
@@ -117,8 +130,17 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
 /// Both startup (`run`) and every editor-resume go through this one helper,
 /// so the two paths can't drift out of sync again.
 fn reinit_terminal_commands<W: std::io::Write>(w: &mut W) -> std::io::Result<()> {
+    reinit_terminal_commands_titled(w, dock::PANE_TITLE_MARKER)
+}
+
+/// As `reinit_terminal_commands`, with `title` in place of the feed
+/// sidebar's marker (the threads pane sets its own).
+fn reinit_terminal_commands_titled<W: std::io::Write>(
+    w: &mut W,
+    title: &str,
+) -> std::io::Result<()> {
     crossterm::execute!(w, EnableMouseCapture, EnableBracketedPaste)?;
-    crossterm::execute!(w, crossterm::terminal::SetTitle(dock::PANE_TITLE_MARKER))?;
+    crossterm::execute!(w, crossterm::terminal::SetTitle(title))?;
     Ok(())
 }
 
@@ -234,20 +256,34 @@ where
         }
         app.reload(); // editor's save wins (spec §6, accepted for v1)
     }
+    if let Some(panel) = app.threads.as_mut() {
+        panel.reload_if_dirty(app.clock.wall());
+    }
     if let Some(ev) = host.next_event(POLL_TIMEOUT)? {
         let size = terminal.size()?;
         if app.modal_active() {
             app.handle_modal_event(ev, (size.width, size.height));
+        } else if app.threads.is_some() {
+            threads::handle_event(app, &ev);
         } else if let Some(action) = input::translate(&ev, app, (size.width, size.height)) {
             app.apply(action);
         }
     }
-    terminal.draw(|f| view::draw(f, app))?;
+    terminal.draw(|f| draw(f, app))?;
     Ok(if app.should_quit {
         Flow::Exit
     } else {
         Flow::Continue
     })
+}
+
+/// Draw the threads panel when the app hosts one, else the feed.
+fn draw(f: &mut ratatui::Frame, app: &mut App) {
+    if app.threads.is_some() {
+        threads::view::draw(f, f.area(), app);
+    } else {
+        view::draw(f, app);
+    }
 }
 
 fn event_loop<B, H>(
@@ -261,7 +297,7 @@ where
     B::Error: Send + Sync + 'static,
     H: Host<B>,
 {
-    terminal.draw(|f| view::draw(f, app))?;
+    terminal.draw(|f| draw(f, app))?;
     while step(terminal, app, rx, host)? == Flow::Continue {}
     Ok(())
 }

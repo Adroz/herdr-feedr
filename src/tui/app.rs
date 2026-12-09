@@ -250,6 +250,9 @@ pub struct App {
     /// How long a write waits for the feed lock held by another writer
     /// ([`lock::SIDEBAR_TIMEOUT`]; short, as the UI is frozen meanwhile).
     pub lock_timeout: std::time::Duration,
+    /// The threads panel, shown in place of the feed (`feedr threads`,
+    /// SPEC §10.2). `None` in the feed sidebar.
+    pub threads: Option<crate::tui::threads::ThreadsPanel>,
 }
 
 impl App {
@@ -281,6 +284,7 @@ impl App {
             auto_close: Default::default(),
             clicks: Default::default(),
             lock_timeout: lock::SIDEBAR_TIMEOUT,
+            threads: None,
         }
     }
 
@@ -836,6 +840,11 @@ impl App {
     pub fn on_event(&mut self, ev: crate::tui::AppEvent) {
         match ev {
             crate::tui::AppEvent::FeedChanged => self.reload(),
+            crate::tui::AppEvent::ThreadsChanged | crate::tui::AppEvent::FactsChanged => {
+                if let Some(panel) = self.threads.as_mut() {
+                    panel.mark_dirty();
+                }
+            }
             crate::tui::AppEvent::Agents(list) => {
                 self.statuses = list
                     .into_iter()

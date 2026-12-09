@@ -1,0 +1,26 @@
+---
+source: src/tui/threads/tests.rs
+assertion_line: 180
+expression: "d.screen().join(\"\\n\")"
+---
+2 need you · 1 working
+
+▾ Needs you 2
+▌Rename config keys
+▌needs you                                  6h
+▌Add retry to the upload client
+▌you: rebase and fix CI                     2d
+
+▾ Ready to close 1
+▌Docs: install guide
+▌ready to close                             1h
+
+▾ Waiting on others 1
+▌Bump the parser dependency
+▌reviewer                                   1h
+
+▾ Agent working 1
+▌Batch: fix 12 widgets
+▌working                                   10m
+
+▸ Parked 1

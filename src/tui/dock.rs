@@ -6,6 +6,9 @@ use serde_json::Value;
 /// Terminal title the running sidebar sets so the launcher can find its pane
 /// in `pane list` output (the herdr-beads OSC-marker discovery pattern).
 pub const PANE_TITLE_MARKER: &str = "feedr-sidebar";
+/// The threads pane's terminal title (`feedr threads`, SPEC §10.2). It
+/// differs from the sidebar's so `--dock` never mistakes one for the other.
+pub const THREADS_TITLE_MARKER: &str = "feedr-threads";
 
 /// Shell-out seam for the herdr CLI so tests fake it.
 pub trait Runner {

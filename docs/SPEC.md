@@ -190,7 +190,17 @@ The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `
 
 ### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
 
-_Not built yet._
+**Pane.** `feedr threads` runs the threads pane in the terminal: the sidebar's loop (§3) with the threads panel in place of the feed. The manifest's `feedr-threads` `[[panes]]` entry opens it as a split. It sets its terminal title to `feedr-threads`, so `sidebar --dock` never takes it for the feed sidebar, and auto-close counts it as a feedr pane, not company. It is not revived after a herdr restart. Outside a tty it fails like `feedr sidebar`.
+
+**Reading.** The pane reads every live thread from the store (§10.1) and resolves its shown state with the time from the sidebar's clock. It reloads when a `.json` file in the threads dir changes (feedr's file watcher on the dir, coalesced to one reload per loop step). A thread file that doesn't read is skipped, and a yellow line at the foot of the list counts the skipped files. Done threads are not listed.
+
+**List.** The top line reads `N need you · M working` (the Needs you and Agent working counts; the first part red and bold). Then the groups, in this fixed order: **Needs you** (waiting on me, red), **Ready to close** (green), **Waiting on others** (peach), **Agent working** (lavender), **Parked** (grey), **Unclaimed evidence** (mauve, §10.6). An empty group is not shown. Agent working, Parked and Unclaimed evidence start collapsed. A header reads `▾ <group> <count>` (open) or `▸ <group> <count>` (collapsed); when the pane is narrow the group name is cut with `…` before the count is. Within a group, threads with the newest activity come first. Each thread takes two lines, each starting with a `▌` stripe in its group's colour: the goal, cut with `…`; then a short reason and, right-aligned, the age of the newest report (`now`, `5m`, `2h`, `3d`, `2w`). The reason is the first stale flag's why (yellow), else the reasons the state was forced (`CI red · conflicted`), else who the newest report says the thread waits on, its park reason, or the state in words. With no open threads the list reads `No open threads.`
+
+**Cursor.** The cursor starts on the first row and stays on the same header or thread across reloads. A thread that collapses out of view leaves the cursor on its header; a thread that is gone moves it to the first row. The list scrolls to keep both lines of the cursor's row on screen.
+
+**Recall card.** Enter on a thread replaces the list with its card; Esc (or Enter, or Backspace) goes back to the list. The card reads, top to bottom: `← Esc back`; the thread id (bold); the group and the age of the newest report; `→ <waiting on>`; one yellow `⚠ <why>` line per stale flag; then Goal, Progress, Next and Parked because, each a dim label over its wrapped value, skipping empty ones; Last report (`<age> ago by <author>`, or `just now by <author>`); Sessions (the attached `kind:session-id` evidence, one per line); and a hint line of the built keys below. ↑/↓ scroll a card taller than the pane. If the thread is finished or archived while its card is open, the pane goes back to the list.
+
+**Keys.** The key map is fixed: `↑`/`k`, `↓`/`j`, `Tab` (next group header), `Enter`, `Esc`, `q` (quit), `g` go to session (§10.4), `r` re-pull and `o` open PR (§10.3), `a` attach and `d` dismiss (§10.6), `p` prompt, `s` start session and `R` refresh (reserved for steering). A key whose feature isn't built does nothing and is left out of the hints. Today `g`, `r`, `o`, `a`, `d`, `p`, `s` and `R` are not built.
 
 ### 10.3 GitHub facts, forced state and stale rules ([#66](https://github.com/Adroz/herdr-feedr/issues/66))
 

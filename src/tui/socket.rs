@@ -101,9 +101,12 @@ pub struct PaneEntry {
 }
 
 impl PaneEntry {
-    /// A feedr sidebar: never company for auto-close.
+    /// A feedr sidebar or threads pane: never company for auto-close.
     pub fn is_feedr(&self) -> bool {
-        self.title.as_deref() == Some(crate::tui::dock::PANE_TITLE_MARKER)
+        matches!(
+            self.title.as_deref(),
+            Some(crate::tui::dock::PANE_TITLE_MARKER | crate::tui::dock::THREADS_TITLE_MARKER)
+        )
     }
 }
 
@@ -1283,6 +1286,18 @@ mod tests {
         assert_eq!(own_tab(&panes, "w1:p1"), Some("w1:t3"));
         assert_eq!(own_tab(&panes, "w2:p1"), None);
         assert_eq!(fake.requests_for("pane.list")[0]["params"], json!({}));
+    }
+
+    #[test]
+    fn a_threads_pane_counts_as_feedr_for_auto_close() {
+        let pane = |title: &str| PaneEntry {
+            pane_id: "w1:p1".into(),
+            tab_id: "w1:t1".into(),
+            title: Some(title.into()),
+        };
+        assert!(pane(crate::tui::dock::THREADS_TITLE_MARKER).is_feedr());
+        assert!(pane(crate::tui::dock::PANE_TITLE_MARKER).is_feedr());
+        assert!(!pane("feedr-threadsx").is_feedr());
     }
 
     #[test]

@@ -158,6 +158,34 @@ impl Driver {
         d
     }
 
+    /// The threads pane (`feedr threads`) of `w`x`h` cells over a temp
+    /// thread store holding `threads`. The fake wall clock reads
+    /// 2026-01-15 09:00 UTC.
+    pub fn threads(threads: &[crate::thread::Thread], w: u16, h: u16) -> Self {
+        let mut d = Self::new("", w, h);
+        for t in threads {
+            d.write_thread(t);
+        }
+        let store = crate::thread::store::Store::new(d.threads_dir());
+        d.app.threads = Some(crate::tui::threads::ThreadsPanel::new(store));
+        d.step();
+        d
+    }
+
+    /// Where `Driver::threads` keeps its thread store.
+    pub fn threads_dir(&self) -> std::path::PathBuf {
+        self._dir.path().join("threads")
+    }
+
+    /// Write `t` to the thread store, as the CLI would. The pane sees it on
+    /// the next `ThreadsChanged`.
+    pub fn write_thread(&self, t: &crate::thread::Thread) {
+        let store = crate::thread::store::Store::new(self.threads_dir());
+        std::fs::create_dir_all(self.threads_dir()).unwrap();
+        let lock = store.lock().unwrap();
+        store.save(&lock, t).unwrap();
+    }
+
     fn step(&mut self) {
         let flow = step(&mut self.terminal, &mut self.app, &self.rx, &mut self.host).unwrap();
         self.exited |= flow == Flow::Exit;

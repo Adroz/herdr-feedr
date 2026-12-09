@@ -80,6 +80,26 @@ command = "herdr-feedr.toggle-feedr"
 
 (Pick keys that don't collide with existing bindings — check `~/.config/herdr/config.toml` for what's already taken.)
 
+## Work threads pane
+
+`feedr threads` shows your open work threads (recorded with `feedr thread …`, see `docs/SPEC.md` §10) grouped by state: Needs you, Ready to close, Waiting on others, Agent working, Parked and Unclaimed evidence. The top line counts what needs you and what is working. Open it from herdr with the manifest's `feedr-threads` pane:
+
+```sh
+herdr plugin pane open --plugin herdr-feedr --entrypoint feedr-threads
+```
+
+or run `feedr threads` in any pane. Each thread takes two lines: its goal, then a short reason and how long ago it was last reported on.
+
+| Key | Does |
+|---|---|
+| `↑`/`↓` (`k`/`j`) | Move the cursor |
+| `Tab` | Jump to the next group |
+| `Enter` | On a group header: open or close the group. On a thread: open its recall card |
+| `Esc` | Leave the recall card |
+| `q` | Quit |
+
+The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report and sessions. The rest of the key map (`g`, `r`, `o`, `a`, `d`, `p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread changes.
+
 ## Teach your agent
 
 The feed is only half the point: agents work items off it. herdr-feedr ships a skill at

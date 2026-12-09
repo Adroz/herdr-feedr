@@ -95,6 +95,8 @@ enum Cmd {
         #[arg(long)]
         dock: bool,
     },
+    /// Launch the work threads pane in this terminal (SPEC §10.2)
+    Threads,
     /// Internal: herdr-plugin.toml's `tab.created` [[events]] hook entry
     /// point (Plan 3 auto-dock). Run by scripts/on-tab-created.sh, not
     /// meant for interactive use.
@@ -257,6 +259,10 @@ pub fn run() -> Result<()> {
             return Ok(());
         }
         return crate::tui::run(path, cfg);
+    }
+    if let Cmd::Threads = &command {
+        let cfg = config::load_sidebar_config(&config::default_config_dir());
+        return crate::tui::threads::run(path, cfg);
     }
     if let Cmd::AutoDockHook { tab_id, force } = &command {
         let cfg = config::load_sidebar_config(&config::default_config_dir());
@@ -439,6 +445,7 @@ pub fn run() -> Result<()> {
             write::save_atomic(&doc, &path)?;
         }
         Cmd::Sidebar { .. }
+        | Cmd::Threads
         | Cmd::AutoDockHook { .. }
         | Cmd::FitSidebar { .. }
         | Cmd::ReviveSidebars { .. }

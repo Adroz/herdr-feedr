@@ -1,0 +1,443 @@
+//! The threads pane (SPEC §10.2): every open thread grouped by state, and a
+//! recall card for one thread.
+//!
+//! [`ThreadsPanel`] is a component the sidebar app hosts (`App::threads`):
+//! it reads the thread store, keeps its own cursor and collapsed groups, and
+//! turns keys into [`ThreadAction`]s. `feedr threads` runs the sidebar loop
+//! with a panel in place of the feed; [`view`] draws it.
+
+pub mod view;
+
+#[cfg(test)]
+mod tests;
+
+use crate::config::SidebarConfig;
+use crate::thread::resolve::{self, Context, Resolved};
+use crate::thread::store::Store;
+use crate::thread::{Claim, ClaimedState, Thread, Time};
+use crate::tui::app::App;
+use crate::tui::AppEvent;
+use crossterm::event::{Event, KeyCode, KeyEventKind};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+/// The groups, in the order the pane shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Group {
+    NeedsYou,
+    ReadyToClose,
+    WaitingOnOthers,
+    AgentWorking,
+    Parked,
+    /// Evidence no thread owns (SPEC §10.6). Empty until that lands.
+    Unclaimed,
+}
+
+impl Group {
+    pub const ORDER: [Group; 6] = [
+        Group::NeedsYou,
+        Group::ReadyToClose,
+        Group::WaitingOnOthers,
+        Group::AgentWorking,
+        Group::Parked,
+        Group::Unclaimed,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::NeedsYou => "Needs you",
+            Group::ReadyToClose => "Ready to close",
+            Group::WaitingOnOthers => "Waiting on others",
+            Group::AgentWorking => "Agent working",
+            Group::Parked => "Parked",
+            Group::Unclaimed => "Unclaimed evidence",
+        }
+    }
+
+    /// The quiet groups start collapsed.
+    fn starts_collapsed(self) -> bool {
+        matches!(self, Group::AgentWorking | Group::Parked | Group::Unclaimed)
+    }
+
+    /// The group a shown state lands in; done threads are not listed.
+    fn of(state: ClaimedState) -> Option<Group> {
+        match state {
+            ClaimedState::WaitingOnMe => Some(Group::NeedsYou),
+            ClaimedState::ReadyToClose => Some(Group::ReadyToClose),
+            ClaimedState::WaitingOnOthers => Some(Group::WaitingOnOthers),
+            ClaimedState::AgentWorking => Some(Group::AgentWorking),
+            ClaimedState::Parked => Some(Group::Parked),
+            ClaimedState::Done => None,
+        }
+    }
+}
+
+/// What a key asks the pane to do. The whole key map is fixed here (SPEC
+/// §10.2); [`built`] says which actions work yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadAction {
+    Up,
+    Down,
+    /// Jump to the next group header.
+    NextGroup,
+    /// Enter: toggle a group on its header, open the card on a thread.
+    Open,
+    /// Esc: leave the card.
+    Back,
+    Quit,
+    /// `g`: go to the thread's session (SPEC §10.4).
+    Goto,
+    /// `r`: re-pull the thread's facts (SPEC §10.3).
+    Repull,
+    /// `o`: open the thread's PR (SPEC §10.3).
+    OpenPr,
+    /// `a`: attach unclaimed evidence to a thread (SPEC §10.6).
+    Attach,
+    /// `d`: dismiss unclaimed evidence (SPEC §10.6).
+    Dismiss,
+    /// `p`: prompt the thread's agent (reserved for steering).
+    Prompt,
+    /// `s`: start a session on the thread (reserved for steering).
+    StartSession,
+    /// `R`: refresh the thread's narrative (reserved for steering).
+    Refresh,
+}
+
+/// Whether `a` works yet. An action that isn't built is left out of the
+/// key hints and its key does nothing. Each feature flips its own line.
+pub fn built(a: ThreadAction) -> bool {
+    use ThreadAction::*;
+    match a {
+        Up | Down | NextGroup | Open | Back | Quit => true,
+        Goto | Repull | OpenPr | Attach | Dismiss | Prompt | StartSession | Refresh => false,
+    }
+}
+
+/// The card's key hints, in the order they are shown: only built keys.
+pub fn hints() -> Vec<&'static str> {
+    use ThreadAction::*;
+    [
+        (Goto, "g go to session"),
+        (Repull, "r re-pull"),
+        (OpenPr, "o open PR"),
+        (Attach, "a attach"),
+        (Dismiss, "d dismiss"),
+        (Prompt, "p prompt"),
+        (StartSession, "s start session"),
+        (Refresh, "R refresh"),
+    ]
+    .into_iter()
+    .filter(|(a, _)| built(*a))
+    .map(|(_, h)| h)
+    .collect()
+}
+
+/// The fixed key map. Release events are ignored.
+pub fn translate(ev: &Event) -> Option<ThreadAction> {
+    use ThreadAction::*;
+    let Event::Key(k) = ev else { return None };
+    if k.kind == KeyEventKind::Release {
+        return None;
+    }
+    Some(match k.code {
+        KeyCode::Up | KeyCode::Char('k') => Up,
+        KeyCode::Down | KeyCode::Char('j') => Down,
+        KeyCode::Tab => NextGroup,
+        KeyCode::Enter => Open,
+        KeyCode::Esc | KeyCode::Backspace => Back,
+        KeyCode::Char('q') => Quit,
+        KeyCode::Char('g') => Goto,
+        KeyCode::Char('r') => Repull,
+        KeyCode::Char('o') => OpenPr,
+        KeyCode::Char('a') => Attach,
+        KeyCode::Char('d') => Dismiss,
+        KeyCode::Char('p') => Prompt,
+        KeyCode::Char('s') => StartSession,
+        KeyCode::Char('R') => Refresh,
+        _ => return None,
+    })
+}
+
+/// One open thread as the pane shows it.
+pub struct Shown {
+    pub thread: Thread,
+    pub claim: Option<Claim>,
+    pub resolved: Resolved,
+    pub group: Group,
+}
+
+/// One line of the list: a group header or a thread (index into `shown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    Header(Group),
+    Thread(usize),
+}
+
+/// What the cursor is on, kept by identity so a reload doesn't move it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cursor {
+    Header(Group),
+    Thread(String),
+}
+
+pub struct ThreadsPanel {
+    store: Store,
+    /// Open threads, grouped in [`Group::ORDER`], newest report first.
+    pub shown: Vec<Shown>,
+    pub collapsed: HashSet<Group>,
+    cursor: Option<Cursor>,
+    /// The thread whose recall card is open.
+    pub card: Option<String>,
+    /// First card line shown, when the card is taller than the pane.
+    pub card_scroll: usize,
+    /// Thread files that don't read, shown at the foot of the list.
+    pub skipped: usize,
+    pub error: Option<String>,
+    /// A watched file changed; reload before the next draw.
+    dirty: bool,
+}
+
+impl ThreadsPanel {
+    pub fn new(store: Store) -> Self {
+        ThreadsPanel {
+            store,
+            shown: Vec::new(),
+            collapsed: Group::ORDER
+                .into_iter()
+                .filter(|g| g.starts_collapsed())
+                .collect(),
+            cursor: None,
+            card: None,
+            card_scroll: 0,
+            skipped: 0,
+            error: None,
+            dirty: true,
+        }
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Re-read the store if a watched file changed since the last read.
+    pub fn reload_if_dirty(&mut self, now: Time) {
+        if self.dirty {
+            self.dirty = false;
+            self.reload(now);
+        }
+    }
+
+    /// Re-read every live thread and resolve its state at `now`. A read
+    /// error keeps what was shown and reports it.
+    pub fn reload(&mut self, now: Time) {
+        let (threads, skipped) = match self.store.load_live() {
+            Ok(x) => x,
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        self.error = None;
+        self.skipped = skipped.len();
+        let ctx = Context { now };
+        let mut shown: Vec<Shown> = threads
+            .into_iter()
+            .filter_map(|thread| {
+                let resolved = resolve::resolve(&thread, &ctx);
+                let group = Group::of(resolved.state)?;
+                Some(Shown {
+                    claim: thread.claim(),
+                    thread,
+                    resolved,
+                    group,
+                })
+            })
+            .collect();
+        let rank = |g: Group| Group::ORDER.iter().position(|x| *x == g);
+        shown.sort_by(|a, b| {
+            rank(a.group)
+                .cmp(&rank(b.group))
+                .then(last_at(&b.thread).cmp(&last_at(&a.thread)))
+                .then(a.thread.id.cmp(&b.thread.id))
+        });
+        self.shown = shown;
+        if let Some(id) = &self.card {
+            if !self.shown.iter().any(|s| &s.thread.id == id) {
+                self.card = None;
+            }
+        }
+        self.clamp_cursor();
+    }
+
+    /// The list's rows: each non-empty group's header, then its threads
+    /// unless the group is collapsed.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+        for g in Group::ORDER {
+            let members: Vec<usize> = (0..self.shown.len())
+                .filter(|&i| self.shown[i].group == g)
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            out.push(Row::Header(g));
+            if !self.collapsed.contains(&g) {
+                out.extend(members.into_iter().map(Row::Thread));
+            }
+        }
+        out
+    }
+
+    pub fn count(&self, g: Group) -> usize {
+        self.shown.iter().filter(|s| s.group == g).count()
+    }
+
+    /// The index into [`Self::rows`] the cursor is on.
+    pub fn selected(&self) -> Option<usize> {
+        let rows = self.rows();
+        let cur = self.cursor.as_ref()?;
+        rows.iter().position(|r| self.cursor_of(*r) == *cur)
+    }
+
+    pub fn card_thread(&self) -> Option<&Shown> {
+        let id = self.card.as_ref()?;
+        self.shown.iter().find(|s| &s.thread.id == id)
+    }
+
+    fn cursor_of(&self, r: Row) -> Cursor {
+        match r {
+            Row::Header(g) => Cursor::Header(g),
+            Row::Thread(i) => Cursor::Thread(self.shown[i].thread.id.clone()),
+        }
+    }
+
+    /// Keep the cursor on a row that exists: the first row when it has
+    /// none, or when its thread or group is gone.
+    fn clamp_cursor(&mut self) {
+        let rows = self.rows();
+        let ok = self
+            .cursor
+            .as_ref()
+            .is_some_and(|c| rows.iter().any(|r| self.cursor_of(*r) == *c));
+        if !ok {
+            // A thread hidden by a collapse leaves the cursor on its header.
+            let fallback = match &self.cursor {
+                Some(Cursor::Thread(id)) => self
+                    .shown
+                    .iter()
+                    .find(|s| &s.thread.id == id)
+                    .map(|s| Cursor::Header(s.group)),
+                _ => None,
+            };
+            self.cursor = fallback.or_else(|| rows.first().map(|r| self.cursor_of(*r)));
+        }
+    }
+
+    fn move_to(&mut self, idx: usize) {
+        let rows = self.rows();
+        if let Some(r) = rows.get(idx) {
+            self.cursor = Some(self.cursor_of(*r));
+        }
+    }
+
+    /// Apply one action. Returns false when the action isn't built (the
+    /// key does nothing).
+    pub fn apply(&mut self, a: ThreadAction) -> bool {
+        if !built(a) {
+            return false;
+        }
+        let rows = self.rows();
+        let sel = self.selected();
+        if self.card.is_some() {
+            match a {
+                ThreadAction::Back | ThreadAction::Open => {
+                    self.card = None;
+                    self.card_scroll = 0;
+                }
+                ThreadAction::Up => self.card_scroll = self.card_scroll.saturating_sub(1),
+                ThreadAction::Down => self.card_scroll += 1,
+                _ => {}
+            }
+            return true;
+        }
+        match a {
+            ThreadAction::Up => {
+                if let Some(i) = sel {
+                    self.move_to(i.saturating_sub(1));
+                }
+            }
+            ThreadAction::Down => {
+                if let Some(i) = sel {
+                    self.move_to((i + 1).min(rows.len().saturating_sub(1)));
+                }
+            }
+            ThreadAction::NextGroup => {
+                if let Some(i) = sel {
+                    let next = (i + 1..rows.len())
+                        .chain(0..=i)
+                        .find(|&j| matches!(rows[j], Row::Header(_)));
+                    if let Some(j) = next {
+                        self.move_to(j);
+                    }
+                }
+            }
+            ThreadAction::Open => match sel.map(|i| rows[i]) {
+                Some(Row::Header(g)) => {
+                    if !self.collapsed.remove(&g) {
+                        self.collapsed.insert(g);
+                    }
+                    self.clamp_cursor();
+                }
+                Some(Row::Thread(i)) => {
+                    self.card = Some(self.shown[i].thread.id.clone());
+                    self.card_scroll = 0;
+                }
+                None => {}
+            },
+            _ => {}
+        }
+        true
+    }
+}
+
+fn last_at(t: &Thread) -> Option<Time> {
+    t.entries().map(|s| s.at).max()
+}
+
+/// Route one terminal event to the app's threads panel.
+pub fn handle_event(app: &mut App, ev: &Event) {
+    let Some(action) = translate(ev) else { return };
+    if action == ThreadAction::Quit {
+        app.should_quit = true;
+        return;
+    }
+    if let Some(panel) = app.threads.as_mut() {
+        panel.apply(action);
+    }
+}
+
+/// `feedr threads`: run the sidebar loop with the threads panel in place
+/// of the feed, reloading when a thread file changes.
+pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> anyhow::Result<()> {
+    use crossterm::tty::IsTty;
+    if !std::io::stdout().is_tty() {
+        anyhow::bail!("feedr threads requires an interactive terminal");
+    }
+    let store = Store::from_env();
+    let (tx, rx) = std::sync::mpsc::channel::<AppEvent>();
+    let _watcher = crate::tui::watch::spawn_dir(
+        store.dir(),
+        |p| p.extension().is_some_and(|e| e == "json"),
+        || AppEvent::ThreadsChanged,
+        tx.clone(),
+    )
+    .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", store.dir().display()))?;
+    crate::tui::socket::spawn_event_thread(crate::tui::socket::socket_path_from_env(), tx);
+    let mut app = App::new(
+        feed_path,
+        cfg,
+        Box::new(crate::tui::socket::UnixSocketClient::from_env()),
+    );
+    app.threads = Some(ThreadsPanel::new(store));
+    crate::tui::run_app(app, rx, crate::tui::dock::THREADS_TITLE_MARKER)
+}

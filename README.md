@@ -60,7 +60,7 @@ A new snapshot test fails until its first `.snap` is accepted the same way. CI n
 
 ### Releasing
 
-Bump `version` in `Cargo.toml`, `herdr-plugin.toml` and the skill's version line together, merge, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). `.github/workflows/release.yml` refuses a tag that doesn't match both manifests, then builds and publishes the binaries and `SHA256SUMS` that `fetch-or-build.sh` downloads.
+Bump `version` in `Cargo.toml`, `herdr-plugin.toml` and each skill's version line together, merge, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). `.github/workflows/release.yml` refuses a tag that doesn't match both manifests, then builds and publishes the binaries and `SHA256SUMS` that `fetch-or-build.sh` downloads.
 
 ### Bind keys
 
@@ -79,6 +79,76 @@ command = "herdr-feedr.toggle-feedr"
 ```
 
 (Pick keys that don't collide with existing bindings — check `~/.config/herdr/config.toml` for what's already taken.)
+
+## Work threads pane
+
+`feedr threads` shows your open work threads (recorded with `feedr thread …`, see `docs/SPEC.md` §10) grouped by state: Needs you, Ready to close, Waiting on others, Agent working, Parked and Unclaimed evidence. The top line counts what needs you and what is working. Open it from herdr with the manifest's `feedr-threads` pane:
+
+```sh
+herdr plugin pane open --plugin herdr-feedr --entrypoint feedr-threads
+```
+
+or run `feedr threads` in any pane. Each thread takes two lines: its goal, then a short reason and how long ago it was last reported on.
+
+| Key | Does |
+|---|---|
+| `↑`/`↓` (`k`/`j`) | Move the cursor |
+| `Tab` | Jump to the next group |
+| `Enter` | On a group header: open or close the group. On a thread: open its recall card |
+| `Esc` | Leave the recall card |
+| `r` | Re-pull the thread's PRs from GitHub now (`feedr thread pull <id>`) |
+| `o` | Open the thread's PR in the browser |
+| `a` | On unclaimed evidence: pick a thread to attach it to (`feedr thread attach <id> <evidence>`) |
+| `d` | On unclaimed evidence: dismiss it until something new happens on it (`feedr thread dismiss <evidence>`) |
+| `q` | Quit |
+
+The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report, its pulled facts and sessions. The rest of the key map (`p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread or the facts change.
+
+### GitHub facts
+
+The plugin's startup hook runs a puller in the background (`feedr thread puller`, one at a time) that searches your open PRs with `gh` every 2 minutes. Facts that need you (red CI, changes requested, a merge conflict) put a thread in Needs you whatever its report says, and a report the facts disagree with is flagged stale in yellow. It needs `gh` signed in. To scope the search, or when your repo marks review and conflict state with labels rather than GitHub's own fields, add to `config.toml`:
+
+```toml
+[threads.github]
+search = "org:your-org"            # added to "is:pr is:open author:@me"
+
+[threads.github.labels]            # label → fact, matched ignoring case
+"your changes label" = "changes-requested"
+"your conflict label" = "conflicted"
+```
+
+### Ticket-board facts
+
+The puller also reads each ticket-board card a thread holds (`ticket:<id>` evidence) through the board's REST API, with a personal token from the macOS keychain. A card's section is its state (a done section counts as finished), and a new comment by someone else after your last story on the card puts the thread in Needs you. Without the config or a token, ticket evidence shows as unverified and nothing fails. Store the token with `security add-generic-password -a "$USER" -s <service> -w`, then add:
+
+```toml
+[threads.tickets]
+api = "https://board.example.com/api/1.0"
+project = "<board id>"             # the board whose section counts
+done_sections = ["Done"]           # section names or ids
+me = "<your user id>"              # comments by anyone else are for you
+token_service = "<service>"        # keychain service holding the token
+# token_account = "<account>"      # default: $USER
+```
+
+### CI facts
+
+Every 5 minutes the puller also lists recent builds from your CI's REST API with `curl`, using a token it reads from the macOS keychain (`security find-generic-password -s <token_service> -w`). Deploy builds you started become deploy evidence with their result; a build a bot ran for you that opened a PR links that PR to you, so its GitHub facts are pulled too. Without the config or a token, deploy evidence shows as unverified and nothing fails.
+
+```toml
+[threads.ci]
+api = "https://ci.example.com/api/your-org"  # builds are listed from <api>/pipelines/<p>/builds
+token_service = "your-ci-token"    # keychain service holding the token
+me = "your-ci-user-id"             # builds you started name this id
+pipelines = ["your-deploy-pipeline", "your-batch-pipeline"]
+started_by_key = "your-started-by-key"  # meta-data naming who a bot build ran for
+pr_key = "your-pr-url-key"         # meta-data holding the URL of the PR a build opened
+
+[threads.ci.deploy]                # a build is a deploy when any of these match
+pipelines = ["your-deploy-pipeline"]
+message_prefix = "Deploy "
+item_env = "YOUR_ITEM_VAR"         # env var naming the deployed item
+```
 
 ## Teach your agent
 
@@ -109,6 +179,15 @@ without planting files in your home directory unasked.
 For runners with no skill support, paste the skill's "golden rule" and "Finishing" sections into
 your project's `AGENTS.md`.
 
+`feedr skill install` also installs a second skill, `feedr-overseer` (same two homes, under its
+own name). It turns one long-lived Claude session into the work-threads overseer: start a
+session in its own herdr pane and tell it to be the overseer. It follows `feedr thread watch`
+(thread reports, ready-to-close claims, confirms and herdr agent status, as NDJSON), gates each
+ready-to-close claim with a fresh-eyes review and `/verify` in fresh subagents, sends failed
+findings back to the working agent, and after you `feedr thread confirm <id>` runs `/retro`,
+closes the agent's pane and marks the thread done. Retro findings go to the thread's scratch dir
+and a findings queue (`[threads] findings_queue`, default `findings.md` in the threads dir).
+
 ## Agent identity
 
 `feedr claim` stamps the claiming agent's ref so the sidebar can jump to its pane. The ref
@@ -126,6 +205,51 @@ A claim isn't permanent. `feedr unclaim <item>` clears the tag and puts the item
 agents may release only their own claims, while you (and the sidebar's `[ Release ]` button, shown
 on a claimed item's edit modal) may release anyone's. In the sidebar, an `@agent` sub-line carries
 a live marker when herdr can see that session — no marker means "not visible", never "dead".
+
+## Claude Code hooks
+
+Two hooks keep work threads honest (SPEC §10.5). `SessionStart` tells a resumed session which
+thread it is on, with the thread's goal and last report, so it carries on instead of starting a
+new one. `Stop` blocks a session from stopping when it pushed, opened a PR or commented after its
+last `feedr thread report`, or when its last report still says `agent-working`. A session with no
+thread that took no outward action stops freely, so a quick question makes no thread.
+
+Add both to `~/.claude/settings.json` (or a project's `.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "feedr thread hook session-start" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "feedr thread hook stop" }] }
+    ]
+  }
+}
+```
+
+The `Stop` hook counts `git push`, `gh pr create`, `gh pr comment` and `gh pr review` as outward
+actions. To count your deploy command too, list every pattern in `config.toml`; the list replaces
+the defaults:
+
+```toml
+[threads.hooks]
+outward_actions = ["git push", "gh pr create", "gh pr comment", "gh pr review", "deploy-tool run"]
+```
+
+### Priorities
+
+To link threads to your priorities, point feedr at your priorities list, a markdown checklist
+whose items start with a `{slug}`, such as `- [ ] {ship-v2} Ship v2 of the importer`:
+
+```toml
+[threads]
+priorities_path = "/path/to/priorities.md"
+```
+
+Then `feedr thread start <goal> --priority ship-v2` or `feedr thread set <id> priority ship-v2`
+links a thread, and its recall card shows the priority's text. feedr never writes the list.
 
 ## Copying text
 

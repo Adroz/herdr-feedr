@@ -11,7 +11,8 @@ use assert_cmd::Command;
 /// Everything through which the developer's shell could reach into a test:
 /// herdr's session (so identity resolves to the dev's pane, `list` asks the
 /// dev's socket for liveness, auto-dock drives the dev's herdr), the agent
-/// session, the dev's feed, and the dev's config dir on Linux.
+/// session, the dev's feed and thread store, the CLI's wall clock, and the
+/// dev's config dir on Linux.
 const LEAKY_VARS: &[&str] = &[
     "HERDR_ENV",
     "HERDR_SOCKET_PATH",
@@ -23,6 +24,12 @@ const LEAKY_VARS: &[&str] = &[
     "CLAUDE_CODE_SESSION_ID",
     "XDG_CONFIG_HOME",
     "FEEDR_LOCK_TIMEOUT_MS",
+    "FEEDR_THREADS_DIR",
+    "FEEDR_NOW",
+    "FEEDR_THREAD",
+    "FEEDR_GH_BIN",
+    "FEEDR_SECURITY_BIN",
+    "FEEDR_CURL_BIN",
 ];
 
 /// Hold a `feedr` child to the test's fixture, whatever the parent shell

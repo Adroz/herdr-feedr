@@ -34,12 +34,25 @@ impl AgentStatus {
     /// `unknown` (and anything unrecognized) must never render as done —
     /// research-doc caveat.
     pub fn parse(s: &str) -> Self {
-        match s {
-            "idle" => AgentStatus::Idle,
-            "working" => AgentStatus::Working,
-            "blocked" => AgentStatus::Blocked,
-            "done" => AgentStatus::Done,
-            _ => AgentStatus::Unknown,
+        [
+            AgentStatus::Idle,
+            AgentStatus::Working,
+            AgentStatus::Blocked,
+            AgentStatus::Done,
+        ]
+        .into_iter()
+        .find(|st| st.as_str() == s)
+        .unwrap_or(AgentStatus::Unknown)
+    }
+
+    /// The status as herdr spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentStatus::Idle => "idle",
+            AgentStatus::Working => "working",
+            AgentStatus::Blocked => "blocked",
+            AgentStatus::Done => "done",
+            AgentStatus::Unknown => "unknown",
         }
     }
 }
@@ -51,6 +64,16 @@ pub struct AgentInfo {
     /// `agent_session.value` — joins to the feed's `@agent(kind:id)` id part.
     pub session_id: String,
     pub status: AgentStatus,
+}
+
+impl AgentInfo {
+    /// The session this agent runs, as the feed and threads name it.
+    pub fn session(&self) -> crate::feed::AgentRef {
+        crate::feed::AgentRef {
+            kind: self.kind.clone(),
+            id: self.session_id.clone(),
+        }
+    }
 }
 
 /// The entries inside a method result: a bare array, or the first array-valued
@@ -101,9 +124,12 @@ pub struct PaneEntry {
 }
 
 impl PaneEntry {
-    /// A feedr sidebar: never company for auto-close.
+    /// A feedr sidebar or threads pane: never company for auto-close.
     pub fn is_feedr(&self) -> bool {
-        self.title.as_deref() == Some(crate::tui::dock::PANE_TITLE_MARKER)
+        matches!(
+            self.title.as_deref(),
+            Some(crate::tui::dock::PANE_TITLE_MARKER | crate::tui::dock::THREADS_TITLE_MARKER)
+        )
     }
 }
 
@@ -182,6 +208,16 @@ pub trait Herdr {
     fn list_panes(&mut self) -> Result<Vec<PaneEntry>>;
     /// `server.stop {}` — shut herdr down (auto-close's last-pane quit).
     fn stop_server(&mut self) -> Result<()>;
+    /// `pane.report_metadata {pane_id, source, tokens, ttl_ms}` — set
+    /// display-only tokens on a pane (herdr 0.9.3). No focus change. herdr
+    /// drops them after `ttl_ms` (at most 24 h) and on a server restart.
+    fn report_metadata(
+        &mut self,
+        pane_id: &str,
+        source: &str,
+        tokens: &[(String, String)],
+        ttl_ms: u64,
+    ) -> Result<()>;
 
     /// Resume a session in a fresh tab (spec §3: @agent click with the pane
     /// gone): create a tab, then start the agent in its pane with the kind's
@@ -378,6 +414,25 @@ impl Herdr for UnixSocketClient {
         request(&self.socket_path, "server.stop", serde_json::json!({}))?;
         Ok(())
     }
+    fn report_metadata(
+        &mut self,
+        pane_id: &str,
+        source: &str,
+        tokens: &[(String, String)],
+        ttl_ms: u64,
+    ) -> Result<()> {
+        let tokens: serde_json::Map<String, Value> = tokens
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        request(
+            &self.socket_path,
+            "pane.report_metadata",
+            serde_json::json!({"pane_id": pane_id, "source": source,
+                               "tokens": tokens, "ttl_ms": ttl_ms}),
+        )?;
+        Ok(())
+    }
     // open_resume_tab: the trait's provided create_tab + agent_start
     // composition (Task 3) — no override needed.
 }
@@ -452,6 +507,9 @@ enum Pushed {
     },
     /// A pane came, went or gained an agent: the agent set may have changed.
     PaneLifecycle,
+    /// herdr dropped pushes this subscriber was too slow for, and is about
+    /// to close the stream: resync and resubscribe at once.
+    EventsLost,
 }
 
 /// Decode one pushed frame. herdr wraps every push as
@@ -461,6 +519,15 @@ enum Pushed {
 /// (`pane.agent_status_changed`) with no `data.type`. Both are accepted.
 /// The subscribe ack (`{"id", "result"}`) and unknown events give `None`.
 fn parse_pushed(v: &Value) -> Option<Pushed> {
+    // herdr's overrun notice: accepted as a pushed event or as an error
+    // frame on the subscription, since only the name is pinned.
+    let lost = |x: Option<&Value>| x.and_then(Value::as_str) == Some("events_lost");
+    if lost(v.get("event"))
+        || lost(v.get("type"))
+        || lost(v.get("error").and_then(|e| e.get("code")))
+    {
+        return Some(Pushed::EventsLost);
+    }
     let event = v.get("event")?.as_str()?.replace('.', "_");
     let data = v.get("data")?;
     match event.as_str() {
@@ -553,6 +620,9 @@ fn stream_events(
                             return Ok(Some(changed));
                         }
                     }
+                    // Don't wait for the hang-up and the reconnect backoff:
+                    // resync what was missed and open a fresh stream now.
+                    Some(Pushed::EventsLost) => return Ok(Some(resync(path, tx)?)),
                     None => {}
                 }
             }
@@ -658,6 +728,23 @@ impl Herdr for FakeHerdr {
     }
     fn stop_server(&mut self) -> Result<()> {
         self.log.borrow_mut().push("stop_server".into());
+        Ok(())
+    }
+    fn report_metadata(
+        &mut self,
+        pane_id: &str,
+        source: &str,
+        tokens: &[(String, String)],
+        ttl_ms: u64,
+    ) -> Result<()> {
+        if self.fail {
+            anyhow::bail!("herdr socket unavailable");
+        }
+        let tokens: Vec<String> = tokens.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        self.log.borrow_mut().push(format!(
+            "report_metadata {pane_id} {source} {} ttl={ttl_ms}",
+            tokens.join(" ")
+        ));
         Ok(())
     }
     // open_resume_tab: provided method — the fake exercises the real
@@ -1286,6 +1373,18 @@ mod tests {
     }
 
     #[test]
+    fn a_threads_pane_counts_as_feedr_for_auto_close() {
+        let pane = |title: &str| PaneEntry {
+            pane_id: "w1:p1".into(),
+            tab_id: "w1:t1".into(),
+            title: Some(title.into()),
+        };
+        assert!(pane(crate::tui::dock::THREADS_TITLE_MARKER).is_feedr());
+        assert!(pane(crate::tui::dock::PANE_TITLE_MARKER).is_feedr());
+        assert!(!pane("feedr-threadsx").is_feedr());
+    }
+
+    #[test]
     fn stop_server_sends_server_stop_and_surfaces_errors() {
         let fake = FakeHerdrSocket::start();
         let mut client = UnixSocketClient {
@@ -1295,5 +1394,77 @@ mod tests {
         fake.reply("server.stop", json!({"type": "ok"}));
         client.stop_server().unwrap();
         assert_eq!(fake.requests_for("server.stop").len(), 2);
+    }
+
+    #[test]
+    fn events_lost_resubscribes_at_once_without_reporting_the_socket_down() {
+        let fake = FakeHerdrSocket::start();
+        fake.reply(
+            "agent.list",
+            json!({"agents": [agent_entry("w1:p7", "working", "a")]}),
+        );
+        let rx = run_subscriber(&fake);
+        fake.wait_for_subscriptions(1);
+        recv_until(&rx, |e| *e == AppEvent::Subscribed);
+        let lists_before = fake.requests_for("agent.list").len();
+
+        // herdr overran this subscriber: it says so, then hangs up.
+        fake.reply(
+            "agent.list",
+            json!({"agents": [agent_entry("w1:p7", "idle", "a")]}),
+        );
+        fake.push(json!({"event": "events_lost", "data": {"type": "events_lost"}}));
+        fake.close_subscriptions();
+
+        fake.wait_for_subscriptions(2);
+        let ev = recv_until(&rx, |e| matches!(e, AppEvent::Agents(_)));
+        assert_eq!(
+            ev,
+            AppEvent::Agents(vec![AgentInfo {
+                pane_id: "w1:p7".into(),
+                kind: "claude".into(),
+                session_id: "a".into(),
+                status: AgentStatus::Idle,
+            }]),
+            "the resync after events_lost carries what was missed"
+        );
+        assert!(fake.requests_for("agent.list").len() > lists_before);
+        recv_until(&rx, |e| *e == AppEvent::Subscribed);
+        assert!(
+            rx.try_iter().all(|e| e != AppEvent::SocketDown),
+            "events_lost is not a socket down"
+        );
+    }
+
+    #[test]
+    fn an_events_lost_error_frame_also_resubscribes() {
+        let fake = FakeHerdrSocket::start();
+        fake.reply("agent.list", json!({"agents": []}));
+        let _rx = run_subscriber(&fake);
+        fake.wait_for_subscriptions(1);
+        fake.push(json!({"id": "sub", "error": {"code": "events_lost", "message": "lagged"}}));
+        fake.wait_for_subscriptions(2);
+    }
+
+    #[test]
+    fn report_metadata_sends_pane_report_metadata_with_tokens_and_ttl() {
+        let fake = FakeHerdrSocket::start();
+        fake.reply("pane.report_metadata", json!({"type": "ok"}));
+        let mut client = UnixSocketClient {
+            socket_path: fake.path().to_path_buf(),
+        };
+        let tokens = vec![
+            ("feedr_thread".to_string(), "add-retry".to_string()),
+            ("feedr_state".to_string(), "agent-working".to_string()),
+        ];
+        client
+            .report_metadata("w1:p7", "herdr-feedr", &tokens, 86_400_000)
+            .unwrap();
+        let reqs = fake.requests_for("pane.report_metadata");
+        assert_eq!(
+            reqs[0]["params"],
+            json!({"pane_id": "w1:p7", "source": "herdr-feedr", "ttl_ms": 86_400_000u64,
+                   "tokens": {"feedr_thread": "add-retry", "feedr_state": "agent-working"}})
+        );
     }
 }

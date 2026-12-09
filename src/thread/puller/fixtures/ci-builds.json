@@ -1,0 +1,109 @@
+[
+  {
+    "number": 41,
+    "state": "passed",
+    "web_url": "https://ci.example.com/acme/widget-release/builds/41",
+    "message": "Deploy gear-ratio (build 3080)",
+    "created_at": "2026-12-09T08:00:00.000Z",
+    "finished_at": "2026-12-09T08:12:00.000Z",
+    "creator": {
+      "id": "user-me",
+      "name": "Me"
+    },
+    "env": {
+      "RELEASE_ITEM": "gear-ratio"
+    },
+    "meta_data": {},
+    "pipeline": {
+      "slug": "widget-release"
+    }
+  },
+  {
+    "number": 40,
+    "state": "failed",
+    "web_url": "https://ci.example.com/acme/widget-release/builds/40",
+    "message": "Deploy lever-arm (build 3079)",
+    "created_at": "2026-12-09T07:00:00.000Z",
+    "finished_at": "2026-12-09T07:05:00.000Z",
+    "creator": null,
+    "env": {
+      "RELEASE_ITEM": "lever-arm"
+    },
+    "meta_data": {
+      "started-by": "user-me"
+    },
+    "pipeline": {
+      "slug": "widget-release"
+    }
+  },
+  {
+    "number": 39,
+    "state": "running",
+    "web_url": "https://ci.example.com/acme/widget-release/builds/39",
+    "message": "Deploy pulley (build 3078)",
+    "created_at": "2026-12-09T06:00:00.000Z",
+    "finished_at": null,
+    "creator": {
+      "id": "user-someone-else",
+      "name": "Someone"
+    },
+    "env": {
+      "RELEASE_ITEM": "pulley"
+    },
+    "meta_data": {},
+    "pipeline": {
+      "slug": "widget-release"
+    }
+  },
+  {
+    "number": 38,
+    "state": "passed",
+    "web_url": "https://ci.example.com/acme/widget-release/builds/38",
+    "message": "Rebuild the docs site",
+    "created_at": "2026-12-09T05:00:00.000Z",
+    "finished_at": "2026-12-09T05:03:00.000Z",
+    "creator": {
+      "id": "user-me",
+      "name": "Me"
+    },
+    "env": {},
+    "meta_data": {},
+    "pipeline": {
+      "slug": "widget-release"
+    }
+  },
+  {
+    "number": 17,
+    "state": "passed",
+    "web_url": "https://ci.example.com/acme/batch-intake/builds/17",
+    "message": "Open a PR for request 512",
+    "created_at": "2026-12-09T04:00:00.000Z",
+    "finished_at": "2026-12-09T04:20:00.000Z",
+    "creator": null,
+    "env": {},
+    "meta_data": {
+      "started-by": "user-me",
+      "pr-url": "https://github.com/acme/widgets/pull/77"
+    },
+    "pipeline": {
+      "slug": "batch-intake"
+    }
+  },
+  {
+    "number": 16,
+    "state": "passed",
+    "web_url": "https://ci.example.com/acme/batch-intake/builds/16",
+    "message": "Open a PR for request 511",
+    "created_at": "2026-12-09T03:00:00.000Z",
+    "finished_at": "2026-12-09T03:20:00.000Z",
+    "creator": null,
+    "env": {},
+    "meta_data": {
+      "started-by": "user-someone-else",
+      "pr-url": "https://github.com/acme/widgets/pull/76"
+    },
+    "pipeline": {
+      "slug": "batch-intake"
+    }
+  }
+]

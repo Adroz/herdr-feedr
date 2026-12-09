@@ -19,6 +19,7 @@ pub mod puller;
 pub mod resolve;
 pub mod store;
 pub mod tokens;
+pub mod watch;
 
 use crate::feed::AgentRef;
 use anyhow::{anyhow, bail, Result};

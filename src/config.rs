@@ -74,6 +74,9 @@ pub struct ThreadsConfig {
     /// threads`) or `"stacked"` (above the feed in the feed sidebar).
     /// Read through [`ThreadsConfig::placement`] (SPEC §10.13).
     pub placement: Option<String>,
+    /// Where the overseer queues retro findings (SPEC §10.10); the default
+    /// is `findings.md` in the threads dir.
+    pub findings_queue: Option<PathBuf>,
 }
 
 /// The `[threads.github]` table (SPEC §10.3).
@@ -250,6 +253,7 @@ pub fn load_threads_config(config_dir: &std::path::Path) -> ThreadsConfig {
     let mut c = read_file_config(config_dir).threads;
     c.dir = c.dir.filter(|p| !p.as_os_str().is_empty());
     c.priorities_path = c.priorities_path.filter(|p| !p.as_os_str().is_empty());
+    c.findings_queue = c.findings_queue.filter(|p| !p.as_os_str().is_empty());
     c
 }
 

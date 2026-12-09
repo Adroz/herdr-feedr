@@ -116,11 +116,11 @@ The same binary as the TUI. Subcommands are the machine interface to the feed:
 - Claim before working; finish per §2 (`review` + evidence on human-created, `done` on agent-created); add follow-up work with `add --agent-owned`.
 - A context-free invocation lists Today items first and suggests them.
 - Body, in order: the golden rule (**never edit the feed file directly** — every read and write goes through the CLI, or §6's atomicity is void); identity via `feedr whoami`, stopping to ask if it fails rather than claiming untagged; claim-or-ask; `add --agent-owned` for follow-up work; finish by §2 authority (`--human` is off-limits to agents); `sweep` and the `# Done` archive are human-only; one worked example.
-- Delivery (herdr has no skill mechanism; plugin `skills/` dirs are inert convention): the **binary owns it**. `skills/herdr-feedr/SKILL.md` is the in-repo source of truth, embedded with `include_str!` so `feedr skill install` works from an installed binary with no checkout.
+- Delivery (herdr has no skill mechanism; plugin `skills/` dirs are inert convention): the **binary owns it**. It ships two skills, each installed the same way under its own name: `herdr-feedr` (this section) and `feedr-overseer` (§10.10). `--refresh-only` judges each on its own, so refreshing one never creates the other. `skills/herdr-feedr/SKILL.md` is the in-repo source of truth, embedded with `include_str!` so `feedr skill install` works from an installed binary with no checkout.
   - `feedr skill install` writes exactly two paths and no others: `~/.agents/skills/herdr-feedr/` (canonical) and `~/.claude/skills/herdr-feedr/` (symlink into `~/.agents` when absent, copy when symlinking fails, overwrite when a real dir is already there). It prints every path written.
   - `scripts/fetch-or-build.sh` (the plugin's build step) runs `feedr skill install --refresh-only`, which refreshes copies that already exist and **never creates** them — so herdr's reinstall-to-update flow refreshes an installed skill, while `herdr plugin install` never plants files in `$HOME` unasked.
   - First install stays explicit and is documented two ways: `npx skills add Adroz/herdr-feedr -g` (agent-neutral primary) or `feedr skill install` (no Node needed). An AGENTS.md paste-in block is the fallback for runners without skill support.
-- Versioning: one number across crate, `herdr-plugin.toml`, and skill, stamped as a visible body line (`> Skill version 0.1.0 — requires feedr CLI >= 0.1.0.`) rather than a frontmatter key. `feedr skill status` reports each installed copy's path, stamped version, binary version, and OK/STALE; there are no ambient drift warnings. `tests/skill.rs` asserts that every `feedr ...` line in the skill parses against the real clap command, that every non-hidden subcommand appears in the skill, and that the three versions match.
+- Versioning: one number across crate, `herdr-plugin.toml`, and skill, stamped as a visible body line (`> Skill version 0.1.0 — requires feedr CLI >= 0.1.0.`) rather than a frontmatter key. `feedr skill status` reports each installed copy's path, stamped version, binary version, and OK/STALE; there are no ambient drift warnings. `tests/skill.rs` asserts that every `feedr ...` line in each skill parses against the real clap command, that every non-hidden subcommand appears in the skill, and that the three versions match.
 
 ## 5a. Claim liveness and release (sidebar)
 
@@ -186,7 +186,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `archived` (§10.12), `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
 
-`attach`, `dismiss` and `list --unclaimed` are §10.6. `archive` and the `list --done-since` and `--archived` filters are §10.12. The other v1 verb, `watch`, is declared but hidden, and fails with "not built yet" until its subsection lands. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
+`attach`, `dismiss` and `list --unclaimed` are §10.6. `archive` and the `list --done-since` and `--archived` filters are §10.12. `watch` is §10.10. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
 
 ### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
 
@@ -316,7 +316,26 @@ The agent's next report opens a new round, so the forced state lasts until it re
 
 ### 10.10 Overseer ([#73](https://github.com/Adroz/herdr-feedr/issues/73))
 
-_Not built yet._
+**Watch.** `feedr thread watch` runs until its stdout closes and prints one JSON object per line, flushed per line. The first line is `{"event": "watching", "threads_dir", "findings_queue"}`. Then:
+
+- `report`: a `report` log entry written after the watch started: `thread`, `at`, `by`, `state`, and `waiting_on`, `progress`, `next`, `evidence`, `reason` when the entry has them. A batch report gives one per thread; `start`, `park` and `done` write reports too.
+- `ready_to_close`: follows the `report` line of a report claiming `ready-to-close`: `thread`, `at`, `by`, `sessions` (the thread's attached sessions, `kind:id`, newest first) and `agents` (`[{session, pane_id, status}]`, the live herdr panes of those sessions).
+- `confirm`: a `confirm` log entry, with the same fields as `ready_to_close`.
+- `agent_status`: a herdr agent whose status is new or changed: `pane_id`, `session`, `status` (`idle`, `working`, `blocked`, `done`, `unknown`), `previous` (`null` for an agent first seen) and `threads` (the live threads holding its session). The first ones after `watching` are herdr's current agents.
+- `agent_gone`: an agent that left herdr's agent list: `pane_id`, `session`, `threads`.
+
+Thread events come from watching the threads dir (re-read every 2 s as a backstop), diffed against the log entries already seen, so history from before the watch is never replayed, and other log kinds (`note`, `gate`, …) aren't streamed. Agent events come from feedr's herdr event subscription (§7): full resyncs and per-pane pushes, diffed against the last status per pane. With herdr down there are no agent events, and the thread events still stream. The watch never prompts an agent.
+
+**Findings queue.** `[threads] findings_queue` in `config.toml` (a path), else `<threads dir>/findings.md`. The overseer's retros append to it; the human reads it when they choose.
+
+**Overseer skill.** `skills/feedr-overseer/SKILL.md`, shipped and installed with the feed skill (§5). One long-lived Claude session in its own herdr pane follows `feedr thread watch` and:
+
+- on `ready_to_close`, gates that thread alone, in fresh subagents, with the checks from the spec's table: a diff of runnable code gets fresh-eyes and `/verify`, a tests-or-docs diff fresh-eyes only, no diff no checks. CI must be green where there is CI (red is already the human's; pending waits). Each check is recorded with `feedr thread gate` (§10.9), `running` then its outcome. A `/verify` path with no recipe is recorded as a pass whose report starts `no recipe:`.
+- on a fail, sends the findings to the working agent's pane with `herdr agent prompt` (herdr refuses a blocked agent; the overseer then notes it on the thread).
+- on `confirm`, runs `herdr agent prompt <pane> "/retro …" --wait`, asking for findings in the thread's scratch dir and the findings queue, checks they were written (else saves `herdr agent read` output there), runs `herdr pane close <pane>` and `feedr thread done <id>`.
+- never asks an agent for its status, never edits thread files, never focuses a pane.
+
+The skill isn't unit-tested (its effects are the CLI's); `tests/skill.rs` checks every `feedr` line it documents parses, its version stamp, and that its prompts never ask for status.
 
 ### 10.11 Priority link ([#74](https://github.com/Adroz/herdr-feedr/issues/74))
 

@@ -60,7 +60,7 @@ A new snapshot test fails until its first `.snap` is accepted the same way. CI n
 
 ### Releasing
 
-Bump `version` in `Cargo.toml`, `herdr-plugin.toml` and the skill's version line together, merge, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). `.github/workflows/release.yml` refuses a tag that doesn't match both manifests, then builds and publishes the binaries and `SHA256SUMS` that `fetch-or-build.sh` downloads.
+Bump `version` in `Cargo.toml`, `herdr-plugin.toml` and each skill's version line together, merge, then push a matching tag (`git tag v0.3.0 && git push origin v0.3.0`). `.github/workflows/release.yml` refuses a tag that doesn't match both manifests, then builds and publishes the binaries and `SHA256SUMS` that `fetch-or-build.sh` downloads.
 
 ### Bind keys
 
@@ -178,6 +178,15 @@ without planting files in your home directory unasked.
 
 For runners with no skill support, paste the skill's "golden rule" and "Finishing" sections into
 your project's `AGENTS.md`.
+
+`feedr skill install` also installs a second skill, `feedr-overseer` (same two homes, under its
+own name). It turns one long-lived Claude session into the work-threads overseer: start a
+session in its own herdr pane and tell it to be the overseer. It follows `feedr thread watch`
+(thread reports, ready-to-close claims, confirms and herdr agent status, as NDJSON), gates each
+ready-to-close claim with a fresh-eyes review and `/verify` in fresh subagents, sends failed
+findings back to the working agent, and after you `feedr thread confirm <id>` runs `/retro`,
+closes the agent's pane and marks the thread done. Retro findings go to the thread's scratch dir
+and a findings queue (`[threads] findings_queue`, default `findings.md` in the threads dir).
 
 ## Agent identity
 

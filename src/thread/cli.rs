@@ -1,6 +1,5 @@
-//! `feedr thread <verb>` (SPEC §10). Every v1 verb is declared here so each
-//! feature fills in its own arm; verbs not built yet are hidden from help
-//! and fail with "not built yet".
+//! `feedr thread <verb>` (SPEC §10). Every v1 verb is declared here, and
+//! each feature fills in its own arm.
 
 use super::facts::{self, FactsCache};
 use super::live::Live;
@@ -164,8 +163,7 @@ pub enum ThreadCmd {
     /// Go to the thread's agent session
     #[command(hide = true)]
     Goto { id: String },
-    /// Stream thread events as NDJSON
-    #[command(hide = true)]
+    /// Stream thread events and herdr agent status changes as NDJSON
     Watch,
     /// Claude Code hook entry points: hook JSON on stdin (SPEC §10.5)
     Hook {
@@ -232,10 +230,6 @@ struct Report {
     progress: Option<String>,
     next: Option<String>,
     evidence: Vec<Evidence>,
-}
-
-fn not_built(verb: &str, section: &str) -> Result<()> {
-    bail!("`feedr thread {verb}` is not built yet (SPEC §{section})")
 }
 
 pub fn run(cmd: ThreadCmd) -> Result<()> {
@@ -542,7 +536,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             let live = Live::query(&mut herdr, clock::now()?).unwrap_or_default();
             println!("{}", goto::goto(&t, &live, &mut herdr)?);
         }
-        ThreadCmd::Watch => return not_built("watch", "10.10"),
+        ThreadCmd::Watch => super::watch::run(&store)?,
         ThreadCmd::Hook { hook } => match hook {
             HookCmd::SessionStart => super::hooks::session_start(&store, std::io::stdin())?,
             HookCmd::Stop => super::hooks::stop(&store, std::io::stdin())?,

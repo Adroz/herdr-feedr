@@ -31,3 +31,12 @@ Behaviour of herdr's CLI and socket that feedr depends on, verified live against
 - The tokens show up in `pane.list` under each pane's `tokens` object, beside other plugins' tokens. Each `source` keeps its own.
 - Limits from the schema: at most 16 tokens per report, names match `^[A-Za-z0-9_-]{1,32}$`, `ttl_ms` is 1 to 86 400 000 (24 h). Research also notes values are capped at 80 characters and 32 tokens are kept per pane. Tokens are lost on a server restart.
 - feedr reports as source `herdr-feedr`, with `feedr_thread` and `feedr_state` (SPEC §10.4).
+
+## Prompting and closing agents (the overseer)
+
+From herdr 0.9.3's `--help`, `herdr --skill` and `herdr api schema --json`; feedr's code doesn't call these, the overseer skill does.
+
+
+- `herdr agent prompt <target> <text> [--wait [--until S]… --timeout MS]` (socket `agent.prompt {target, text, wait?}`) types the text and Enter into the agent's pane as one submission, honouring bracketed paste. `target` is a pane id or a live agent name. It refuses an agent already `blocked` with `agent_blocked` before sending anything. `--wait` returns at the first settled `idle`, `done` or `blocked` after submission (`agent_prompt_stalled` if the agent never starts within 5 s). It doesn't focus the pane. The overseer uses it for findings and for `/retro`; prefer it to `pane run`, which doesn't check for a blocked agent.
+- `herdr agent read <target> [--source visible|recent|recent-unwrapped] [--lines N]` reads the agent's terminal output without marking it seen.
+- `herdr pane close <pane_id>` closes the pane and ends its process. Closing the last pane makes herdr open a fresh default workspace.

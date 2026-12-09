@@ -189,7 +189,10 @@ fn no_live_session(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
     if quiet > NO_LIVE_SESSION_AFTER {
         out.stale.push(Stale {
             rule: StaleRule::NoLiveSession,
-            why: format!("says working, no live session for {}", span(quiet)),
+            why: format!(
+                "says working, no live session for {}",
+                super::clock::span(quiet)
+            ),
         });
     }
     Flow::Continue
@@ -394,15 +397,6 @@ pub fn pr_mentions(text: &str) -> Vec<(Option<String>, u64)> {
     out
 }
 
-/// A duration in its largest whole unit: `16 min`, `2 h`, `3 d`.
-fn span(d: chrono::Duration) -> String {
-    match d.num_minutes() {
-        m if m < 60 => format!("{m} min"),
-        m if m < 24 * 60 => format!("{} h", m / 60),
-        m => format!("{} d", m / (24 * 60)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,7 +504,7 @@ mod tests {
             rules(&r),
             [(
                 StaleRule::NoLiveSession,
-                "says working, no live session for 2 h"
+                "says working, no live session for 2h"
             )]
         );
     }
@@ -535,7 +529,7 @@ mod tests {
             rules(&r),
             [(
                 StaleRule::NoLiveSession,
-                "says working, no live session for 16 min"
+                "says working, no live session for 16m"
             )]
         );
     }
@@ -551,7 +545,7 @@ mod tests {
             rules(&resolve(&t, &ctx("11:00", Some(gone)))),
             [(
                 StaleRule::NoLiveSession,
-                "says working, no live session for 2 h"
+                "says working, no live session for 2h"
             )]
         );
     }

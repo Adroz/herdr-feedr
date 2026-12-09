@@ -678,7 +678,7 @@ fn says_working_with_an_idle_session_shows_the_stale_reason_in_yellow() {
     let r = row(&d);
     assert_eq!(
         d.screen()[r + 1],
-        "▌says working, no live session for 2 h      2h"
+        "▌says working, no live session for 2h       2h"
     );
     assert_eq!(d.cell_fg(1, r as u16 + 1), crate::tui::theme::YELLOW);
 
@@ -707,7 +707,7 @@ fn the_stale_flag_appears_as_time_passes_without_any_event() {
     assert!(
         d.screen()
             .iter()
-            .any(|l| l.contains("says working, no live session for 16 min")),
+            .any(|l| l.contains("says working, no live session for 16m")),
         "{:#?}",
         d.screen()
     );

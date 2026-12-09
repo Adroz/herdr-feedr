@@ -11,6 +11,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
+- **Link a PR to its tickets**: `Closes #N` for each ticket the PR finishes. A ticket with an acceptance criterion only the human can meet (a manual trial, a sign-off) gets `Refs #N`: merging closes every `Closes` issue, met or not.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 

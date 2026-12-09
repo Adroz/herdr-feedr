@@ -137,19 +137,21 @@ fn groups_show_in_fixed_order_with_the_quiet_ones_collapsed() {
 }
 
 #[test]
-fn the_top_line_counts_who_needs_you_and_what_is_working() {
+fn the_top_line_holds_only_the_facts_age() {
+    // No counts: the group headers carry them.
     let d = Driver::threads(&board(), 46, 24);
-    assert_eq!(d.screen()[0], "2 need you · 1 working");
-    assert_eq!(d.cell_fg(0, 0), crate::tui::theme::RED);
+    assert_eq!(d.screen()[0], "no facts yet");
+    let mut d = Driver::threads(&[bump_with_pr()], 46, 12);
+    d.write_facts(&red_and_conflicted());
+    d.push(AppEvent::FactsChanged);
+    assert_eq!(d.screen()[0], "facts 3m");
+    assert_eq!(d.cell_fg(0, 0), crate::tui::theme::OVERLAY1);
 }
 
 #[test]
 fn an_empty_store_says_so() {
     let d = Driver::threads(&[], 30, 6);
-    assert_eq!(
-        d.screen()[..3],
-        ["0 need you · 0 working", "", "No open threads."]
-    );
+    assert_eq!(d.screen()[..3], ["no facts yet", "", "No open threads."]);
 }
 
 #[test]
@@ -160,11 +162,13 @@ fn a_row_is_a_striped_title_then_a_reason_and_age() {
         .iter()
         .position(|l| l.starts_with("▌Add retry"))
         .unwrap();
-    assert_eq!(screen[at], "▌Add retry to the uploa…");
-    assert_eq!(screen[at + 1], "▌unverified · you: r… 2d");
+    assert_eq!(screen[at], "▌Add retry to the upload");
+    assert_eq!(screen[at + 1], "▌client");
+    assert_eq!(screen[at + 2], "▌unverified · you: r… 2d");
     assert_eq!(d.cell_fg(0, at as u16), crate::tui::theme::RED, "stripe");
     let bump = screen.iter().position(|l| l.starts_with("▌Bump")).unwrap();
-    assert_eq!(screen[bump + 1], "▌unverified · review… 1h");
+    assert_eq!(screen[bump + 1], "▌dependency");
+    assert_eq!(screen[bump + 2], "▌unverified · review… 1h");
     assert_eq!(d.cell_fg(0, bump as u16), crate::tui::theme::PEACH);
 }
 
@@ -278,12 +282,12 @@ fn the_pane_reloads_when_the_store_changes_and_keeps_the_cursor() {
     );
     d.push(AppEvent::ThreadsChanged);
     let screen = d.screen();
-    assert_eq!(screen[0], "3 need you · 1 working");
-    assert_eq!(screen[4], "▌unverified · needs you                    now");
+    assert_eq!(screen[2], "▾ Needs you 3");
+    assert_eq!(screen[4], "▌unverified                                now");
     assert_eq!(screen[3], "▌Brand new thread", "newest report first");
     // Still on "Rename config keys", now one row further down.
     enter(&mut d);
-    assert!(d.screen().contains(&"rename-config-keys".to_string()));
+    assert!(d.screen().contains(&"Rename config keys".to_string()));
     assert!(renamed < screen.iter().position(|l| l.contains("Rename")).unwrap());
 }
 
@@ -292,18 +296,20 @@ fn a_card_closes_when_its_thread_is_finished_elsewhere() {
     let mut d = Driver::threads(&board(), 46, 24);
     down(&mut d, 2); // "Add retry", below the newer "Rename config keys"
     enter(&mut d);
-    assert!(d.screen().contains(&"add-retry".to_string()));
+    assert!(d
+        .screen()
+        .contains(&"Add retry to the upload client".to_string()));
     let mut done = board().remove(0);
     report(&mut done, ClaimedState::Done, 0, |_| {});
     d.write_thread(&done);
     d.push(AppEvent::ThreadsChanged);
-    assert_eq!(d.screen()[0], "1 need you · 1 working");
+    assert_eq!(d.screen()[2], "▾ Needs you 1", "back on the list");
 }
 
 #[test]
 fn the_cursor_scrolls_the_list_to_keep_the_row_in_view() {
     let d0 = Driver::threads(&board(), 46, 8);
-    assert_eq!(d0.screen()[0], "2 need you · 1 working");
+    assert_eq!(d0.screen()[0], "no facts yet");
     let mut d = Driver::threads(&board(), 46, 8);
     down(&mut d, 4); // Ready to close header, then "Docs: install guide"
     let screen = d.screen();
@@ -311,7 +317,14 @@ fn the_cursor_scrolls_the_list_to_keep_the_row_in_view() {
         screen.iter().any(|l| l == "▌Docs: install guide"),
         "{screen:#?}"
     );
-    assert!(screen.iter().any(|l| l.contains("ready to close")));
+    let at = screen
+        .iter()
+        .position(|l| l == "▌Docs: install guide")
+        .unwrap();
+    assert_eq!(
+        screen[at + 1],
+        "▌unverified                                 1h"
+    );
 }
 
 #[test]
@@ -409,7 +422,7 @@ fn facts_that_need_me_force_the_thread_into_needs_you_with_the_reason() {
     d.write_facts(&red_and_conflicted());
     d.push(AppEvent::FactsChanged);
     let screen = d.screen();
-    assert_eq!(screen[0], "1 need you · 0 working · facts 3m");
+    assert_eq!(screen[0], "facts 3m");
     assert_eq!(screen[2], "▾ Needs you 1");
     assert_eq!(screen[3], "▌Bump the parser dependency");
     assert_eq!(screen[4], "▌CI red · conflicted                        1h");
@@ -459,7 +472,7 @@ fn a_thread_the_facts_cannot_check_reads_unverified_before_any_pull() {
         .unwrap();
     assert_eq!(
         screen[at + 1],
-        "▌unverified · waiting                       2h"
+        "▌unverified                                 2h"
     );
 }
 
@@ -481,7 +494,7 @@ fn a_thread_the_facts_cannot_check_reads_unverified_once_there_are_facts() {
         .unwrap();
     assert_eq!(
         screen[at + 1],
-        "▌unverified · waiting                       2h"
+        "▌unverified                                 2h"
     );
     let bump = screen.iter().position(|l| l.starts_with("▌Bump")).unwrap();
     assert_eq!(
@@ -494,7 +507,7 @@ fn a_thread_the_facts_cannot_check_reads_unverified_once_there_are_facts() {
     enter(&mut d);
     let card = d.screen();
     assert!(
-        card.contains(&"docs-install-guide".to_string()),
+        card.contains(&"Docs: install guide".to_string()),
         "{card:#?}"
     );
     let f = card.iter().position(|l| l == "Facts").unwrap();
@@ -666,7 +679,7 @@ fn says_working_with_an_idle_session_shows_the_stale_reason_in_yellow() {
     };
     assert_eq!(
         d.screen()[row(&d) + 1],
-        "▌unverified · working                       2h",
+        "▌unverified                                 2h",
         "liveness unknown until herdr answers: no flag"
     );
     d.push(AppEvent::Agents(vec![herdr_agent(
@@ -689,7 +702,7 @@ fn says_working_with_an_idle_session_shows_the_stale_reason_in_yellow() {
     });
     assert_eq!(
         d.screen()[r + 1],
-        "▌unverified · working                       2h"
+        "▌unverified                                 2h"
     );
 }
 
@@ -906,7 +919,7 @@ fn a_card_only_thread_without_a_ticket_token_reads_unverified_by_its_card() {
     d.push(AppEvent::FactsChanged);
     let screen = d.screen();
     let at = screen.iter().position(|l| l == "▌Board card work").unwrap();
-    assert!(screen[at + 1].starts_with("▌unverified · "), "{screen:#?}");
+    assert!(screen[at + 1].starts_with("▌unverified "), "{screen:#?}");
 
     down(&mut d, 2);
     enter(&mut d);
@@ -1165,4 +1178,249 @@ fn the_watch_reports_the_facts_cache_and_the_priorities_list() {
     crate::feed::write::write_atomic(&threads.join(crate::thread::facts::FILE), "{}").unwrap();
     let ev = rx.recv_timeout(Duration::from_secs(5)).expect("an event");
     assert_eq!(ev, AppEvent::FactsChanged);
+}
+
+// --- Row reasons say only what the group doesn't ---------------------------
+
+#[test]
+fn a_row_reason_never_repeats_its_group_state() {
+    // Unverified threads keep the word, without the state after it.
+    let d = Driver::threads(&board(), 46, 30);
+    let screen = d.screen();
+    let under = |title: &str| {
+        let at = screen
+            .iter()
+            .position(|l| l.starts_with(&format!("▌{title}")))
+            .unwrap_or_else(|| panic!("{title}: {screen:#?}"));
+        screen[at + 1].clone()
+    };
+    assert_eq!(
+        under("Rename config keys"),
+        "▌unverified                                 6h"
+    );
+    assert_eq!(
+        under("Add retry"),
+        "▌unverified · you: rebase and fix CI        2d"
+    );
+    assert_eq!(
+        under("Docs: install guide"),
+        "▌unverified                                 1h"
+    );
+
+    // A checked thread with nothing to add reads just its age, in every
+    // group.
+    for state in [
+        ClaimedState::WaitingOnMe,
+        ClaimedState::WaitingOnOthers,
+        ClaimedState::AgentWorking,
+        ClaimedState::Parked,
+    ] {
+        let mut t = thread("bump-parser", "Bump the parser dependency", state, 90);
+        t.attach("pr:acme/widgets#18".parse().unwrap(), ago(90), &agent());
+        let mut d = Driver::threads(&[t], 46, 12);
+        d.write_facts(&facts(&[("pr:acme/widgets#18", vec![open_pr(false)])], 1));
+        d.push(AppEvent::FactsChanged);
+        if d.screen()[2].starts_with('▸') {
+            enter(&mut d);
+        }
+        assert_eq!(
+            d.screen()[4],
+            "▌                                           1h",
+            "{state:?}: {:#?}",
+            d.screen()
+        );
+    }
+}
+
+// --- The goal wraps to two lines --------------------------------------------
+
+/// Two threads needing me, the newer with a goal too long for two lines of
+/// a narrow pane.
+fn long_goals() -> Vec<Thread> {
+    vec![
+        thread(
+            "zip-import",
+            "Teach the importer to accept zipped exports from the old admin tool",
+            ClaimedState::WaitingOnMe,
+            5,
+        ),
+        thread(
+            "add-retry",
+            "Add retry to the upload client",
+            ClaimedState::WaitingOnMe,
+            60,
+        ),
+    ]
+}
+
+#[test]
+fn a_row_title_wraps_to_two_lines_and_ends_with_an_ellipsis() {
+    let d = Driver::threads(&long_goals(), 24, 24);
+    assert_eq!(
+        d.screen()[3..9],
+        [
+            "▌Teach the importer to",
+            "▌accept zipped exports…",
+            "▌unverified           5m",
+            "▌Add retry to the upload",
+            "▌client",
+            "▌unverified           1h",
+        ]
+    );
+    assert_eq!(d.cell_fg(0, 4), crate::tui::theme::RED, "stripe on line 2");
+}
+
+#[test]
+fn the_cursor_reverses_every_title_line_and_scrolls_the_whole_row_into_view() {
+    let mut d = Driver::threads(&long_goals(), 24, 6);
+    down(&mut d, 1);
+    let screen = d.screen();
+    let at = screen
+        .iter()
+        .position(|l| l == "▌Teach the importer to")
+        .unwrap();
+    for line in [at, at + 1] {
+        assert!(
+            d.cell_reversed(1, line as u16),
+            "line {line} reversed: {screen:#?}"
+        );
+    }
+    assert!(!d.cell_reversed(1, at as u16 + 2), "the reason is not");
+
+    down(&mut d, 1);
+    let screen = d.screen();
+    assert_eq!(
+        screen[3..],
+        [
+            "▌Add retry to the upload",
+            "▌client",
+            "▌unverified           1h",
+        ],
+        "the whole row is on screen: {screen:#?}"
+    );
+}
+
+// --- The recall card ---------------------------------------------------------
+
+/// "Add retry", which says it waits on me, with every narrative field.
+fn add_retry_waiting_on_me(state: ClaimedState) -> Thread {
+    let mut t = thread(
+        "add-retry",
+        "Add retry to the upload client",
+        ClaimedState::AgentWorking,
+        3 * 60,
+    );
+    report(&mut t, state, 2 * 60, |e| {
+        if let Entry::Report {
+            waiting_on,
+            progress,
+            next,
+            ..
+        } = e
+        {
+            *waiting_on = Some("you: rebase and fix CI".into());
+            *progress = Some("Draft PR open; tests green locally.".into());
+            *next = Some("Rebase, get CI green, mark ready.".into());
+        }
+    });
+    t
+}
+
+fn open_first_card(d: &mut Driver) {
+    if d.screen()[2].starts_with('▸') {
+        enter(d);
+    }
+    down(d, 1);
+    enter(d);
+}
+
+#[test]
+fn the_card_opens_with_back_and_the_state_then_the_goal_and_ends_with_the_last_report() {
+    let mut d = Driver::threads(
+        &[add_retry_waiting_on_me(ClaimedState::WaitingOnMe)],
+        46,
+        24,
+    );
+    open_first_card(&mut d);
+    let card = d.screen();
+    assert_eq!(card[0], "← Esc                           Needs you · 2h");
+    assert_eq!(d.cell_fg(0, 0), crate::tui::theme::OVERLAY1);
+    assert_eq!(d.cell_fg(32, 0), crate::tui::theme::RED);
+    assert!(!card.contains(&"add-retry".to_string()), "no id: {card:#?}");
+    assert_eq!(card[2..4], ["Goal", "Add retry to the upload client"]);
+    // The human acts on it: Waiting on and Next say what to do, not
+    // Progress.
+    assert!(!card.contains(&"Progress".to_string()), "{card:#?}");
+    assert!(card.contains(&"Next".to_string()), "{card:#?}");
+    let last = card.iter().position(|l| l == "Last report").unwrap();
+    assert_eq!(card[last + 1], "2h ago by claude:0198f3ab");
+    assert_eq!(card[last + 2], "", "then the key hints: {card:#?}");
+}
+
+#[test]
+fn the_card_shows_progress_while_the_thread_is_not_waiting_on_me() {
+    let mut d = Driver::threads(
+        &[add_retry_waiting_on_me(ClaimedState::AgentWorking)],
+        46,
+        24,
+    );
+    open_first_card(&mut d);
+    let card = d.screen();
+    assert_eq!(card[0], "← Esc                       Agent working · 2h");
+    let at = card.iter().position(|l| l == "Progress").unwrap();
+    assert_eq!(card[at + 1], "Draft PR open; tests green locally.");
+}
+
+#[test]
+fn facts_forcing_needs_you_hide_progress_on_the_card() {
+    let mut t = bump_with_pr();
+    report(&mut t, ClaimedState::WaitingOnOthers, 90, |e| {
+        if let Entry::Report { progress, .. } = e {
+            *progress = Some("Bumped and tested.".into());
+        }
+    });
+    let mut d = Driver::threads(&[t], 46, 30);
+    open_first_card(&mut d);
+    assert!(
+        d.screen().contains(&"Progress".to_string()),
+        "not forced yet"
+    );
+    d.write_facts(&red_and_conflicted());
+    d.push(AppEvent::FactsChanged);
+    let card = d.screen();
+    assert!(card[0].ends_with("Needs you · 1h"), "{card:#?}");
+    assert!(!card.contains(&"Progress".to_string()), "{card:#?}");
+}
+
+#[test]
+fn a_click_on_back_leaves_the_card_and_the_rest_of_its_row_does_not() {
+    let mut d = Driver::threads(
+        &[add_retry_waiting_on_me(ClaimedState::WaitingOnMe)],
+        46,
+        24,
+    );
+    down(&mut d, 1);
+    let list = d.screen();
+    enter(&mut d);
+    let card = d.screen();
+    d.click(20, 0);
+    assert_eq!(d.screen(), card, "past the back control");
+    d.click(3, 0);
+    assert_eq!(d.screen(), list);
+}
+
+#[test]
+fn the_back_row_stays_on_top_while_a_tall_card_scrolls() {
+    let mut d = Driver::threads(&[add_retry_waiting_on_me(ClaimedState::WaitingOnMe)], 20, 8);
+    down(&mut d, 1);
+    let list = d.screen();
+    enter(&mut d);
+    for _ in 0..30 {
+        d.key(KeyCode::Down, KeyModifiers::NONE);
+    }
+    let card = d.screen();
+    assert!(card[0].starts_with("← Esc"), "{card:#?}");
+    assert!(card.last().unwrap().contains("o open PR"), "{card:#?}");
+    d.click(0, 0);
+    assert_eq!(d.screen(), list);
 }

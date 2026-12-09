@@ -1,9 +1,8 @@
 ---
 source: src/tui/threads/tests.rs
-assertion_line: 392
 expression: "d.screen().join(\"\\n\")"
 ---
-0 need you · 1 working
+no facts yet
 
 ▾ Agent working 1
 ▌Add retry to the upload client

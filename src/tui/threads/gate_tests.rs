@@ -69,13 +69,13 @@ fn open_card(d: &mut Driver) {
 }
 
 #[test]
-fn a_row_reads_ready_to_close_gating_while_a_check_runs() {
+fn a_row_reads_gating_while_a_check_runs() {
     let mut t = ready();
     gate(&mut t, GateCheck::FreshEyes, GateOutcome::Running, 5, None);
     let d = Driver::threads(&[t], 46, 12);
     let screen = d.screen();
     assert_eq!(screen[2], "▾ Ready to close 1");
-    assert_eq!(screen[4], "▌ready to close · gating                   30m");
+    assert_eq!(screen[4], "▌gating                                    30m");
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn the_card_shows_the_latest_gate_result() {
     assert_eq!(card[g + 3], "✗ verify fail on abc1234");
     assert_eq!(card[g + 4], "  /r/verify.md");
     // The thread is back with its agent after one failed round.
-    assert_eq!(card[3], "Agent working · 30m");
+    assert!(card[0].ends_with("Agent working · 30m"), "{card:#?}");
 }
 
 #[test]

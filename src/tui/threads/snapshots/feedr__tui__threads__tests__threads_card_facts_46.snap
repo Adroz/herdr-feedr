@@ -2,19 +2,17 @@
 source: src/tui/threads/tests.rs
 expression: "d.screen().join(\"\\n\")"
 ---
-← Esc back
+← Esc                           Needs you · 1h
 
-bump-parser
-Needs you · 1h
-CI red · conflicted
 Goal
 Bump the parser dependency
-Last report
-1h ago by claude:0198f3ab
+CI red · conflicted
 Facts · 3m old
 · PR #18 open
 ✗ CI red
 · review asked of @octo-reviewer
 ✗ conflicted
+Last report
+1h ago by claude:0198f3ab
 
 g go to session · r re-pull · o open PR

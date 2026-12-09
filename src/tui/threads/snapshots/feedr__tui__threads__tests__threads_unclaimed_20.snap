@@ -1,12 +1,12 @@
 ---
 source: src/tui/threads/tests.rs
-assertion_line: 703
 expression: "d.screen().join(\"\\n\")"
 ---
-0 need you · 0 work…
+facts 2m
 
 ▾ Waiting on othe… 1
-▌Bump the parser de…
+▌Bump the parser
+▌dependency
 ▌reviewer         1h
 
 ▾ Unclaimed evide… 2

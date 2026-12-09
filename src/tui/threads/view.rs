@@ -44,8 +44,10 @@ fn reason_text(r: Reason) -> &'static str {
 
 /// The row's short reason, and whether it is a stale warning: the
 /// forced-state reasons, else the first stale flag's why, else what the
-/// newest report says the thread waits on. A thread facts can't check
-/// reads `unverified · ` before that.
+/// newest report says the thread waits on or why it is parked. A thread
+/// facts can't check reads `unverified` before that. The row's group already
+/// names its state, so the reason never repeats it: with nothing to add it
+/// is empty.
 pub fn reason(s: &Shown) -> (String, bool) {
     // While a gate check runs, the row says so (yellow if stale; the card
     // says why).
@@ -53,31 +55,32 @@ pub fn reason(s: &Shown) -> (String, bool) {
         && s.resolved.reasons.is_empty()
         && gate::current(&s.thread).is_some_and(|g| g.status == gate::Status::Gating)
     {
-        return (
-            "ready to close · gating".into(),
-            !s.resolved.stale.is_empty(),
-        );
+        return ("gating".into(), !s.resolved.stale.is_empty());
     }
     let (text, stale) = said(s);
     if !stale && s.resolved.reasons.is_empty() && s.resolved.unverified {
-        return (format!("unverified · {text}"), false);
+        let text = match text {
+            Some(t) => format!("unverified · {t}"),
+            None => "unverified".into(),
+        };
+        return (text, false);
     }
-    (text, stale)
+    (text.unwrap_or_default(), stale)
 }
 
-fn said(s: &Shown) -> (String, bool) {
+fn said(s: &Shown) -> (Option<String>, bool) {
     if let Some(forced) = forced(s) {
-        return (forced, false);
+        return (Some(forced), false);
     }
     if let Some(st) = s.resolved.stale.first() {
-        return (st.why.clone(), true);
+        return (Some(st.why.clone()), true);
     }
     let claim = s.claim.as_ref();
     let said = claim
         .and_then(|c| c.waiting_on.clone())
-        .or_else(|| claim.and_then(|c| c.park_reason.clone()));
-    let text = said.unwrap_or_else(|| s.resolved.state.label().to_string());
-    (text, false)
+        .or_else(|| claim.and_then(|c| c.park_reason.clone()))
+        .filter(|t| !t.trim().is_empty() && t.trim() != "-");
+    (said, false)
 }
 
 /// Why the state was forced to needs you, in a few words; `None` when it
@@ -189,53 +192,48 @@ pub fn draw(f: &mut Frame, area: Rect, app: &mut App) {
         f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), area);
         return;
     }
-    let lines = if panel.card.is_some() {
-        card_lines(panel, area.width as usize, now)
-    } else {
-        Vec::new()
-    };
-    if !lines.is_empty() {
-        let max = lines.len().saturating_sub(area.height as usize);
+    if let Some((top, lines)) = card_lines(panel, area.width as usize, now) {
+        // The back row stays put; the rest scrolls under it.
+        f.render_widget(
+            Paragraph::new(top),
+            Rect {
+                height: area.height.min(1),
+                ..area
+            },
+        );
+        let body = Rect {
+            y: area.y + area.height.min(1),
+            height: area.height.saturating_sub(1),
+            ..area
+        };
+        let max = lines.len().saturating_sub(body.height as usize);
         panel.card_scroll = panel.card_scroll.min(max);
         let scroll = panel.card_scroll as u16;
-        f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
+        f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body);
         return;
     }
-    let (lines, sel_line) = list_lines(panel, area.width as usize, now);
+    let (lines, (start, end)) = list_lines(panel, area.width as usize, now);
     let h = area.height as usize;
-    // Keep both lines of the selected row on screen.
-    let scroll = (sel_line + 2).saturating_sub(h);
+    // Keep every line of the selected row on screen, its first line when
+    // the row is taller than the pane.
+    let scroll = end.saturating_sub(h).min(start);
     f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), area);
 }
 
-/// The list's lines, and the line the cursor is on.
-fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>, usize) {
-    let need = panel.count(Group::NeedsYou);
-    let working = panel.count(Group::AgentWorking);
-    let head = ellipsize(&format!("{need} need you"), w);
-    let rest = ellipsize(
-        &format!(" · {working} working"),
-        w.saturating_sub(head.width()),
-    );
-    let mut top = Line::from(vec![
-        Span::styled(
-            head,
-            Style::new().fg(theme::RED).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(rest, dim()),
-    ]);
-    // How old the facts are; yellow when the newest pull failed.
-    if let Some(at) = panel.facts.fetched_at() {
-        let room = w.saturating_sub(top.width());
-        let st = if panel.facts.failing() {
-            stale_style()
-        } else {
-            dim()
-        };
-        let text = ellipsize(&format!(" · facts {}", age(now, at)), room);
-        top.push_span(Span::styled(text, st));
-    }
-    let mut lines = vec![top, Line::raw("")];
+/// The list's lines, and the lines the cursor's row takes (start, end).
+fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>, (usize, usize)) {
+    // The top line is how old the facts are, yellow when the newest pull
+    // failed. The group headers carry the counts.
+    let facts = match panel.facts.fetched_at() {
+        Some(at) => format!("facts {}", age(now, at)),
+        None => "no facts yet".to_string(),
+    };
+    let st = if panel.facts.failing() {
+        stale_style()
+    } else {
+        dim()
+    };
+    let mut lines = vec![Line::styled(ellipsize(&facts, w), st), Line::raw("")];
     for e in panel.error.iter().chain(&panel.notice) {
         lines.push(Line::styled(ellipsize(e, w), Style::new().fg(theme::RED)));
     }
@@ -243,18 +241,16 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
     if rows.is_empty() && panel.error.is_none() {
         lines.push(Line::styled("No open threads.", dim()));
     }
-    let sel = panel.selected();
-    let mut sel_line = 0;
+    let cursor = panel.selected();
+    let mut sel = (0, 0);
     for (ri, r) in rows.iter().enumerate() {
-        let selected = sel == Some(ri);
+        let selected = cursor == Some(ri);
         if let Row::Header(_) = r {
             if ri > 0 {
                 lines.push(Line::raw(""));
             }
         }
-        if selected {
-            sel_line = lines.len();
-        }
+        let start = lines.len();
         match *r {
             Row::Header(g) => {
                 let arrow = if panel.collapsed.contains(&g) {
@@ -280,10 +276,12 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
                 } else {
                     theme::normal_text()
                 };
-                lines.push(Line::from(vec![
-                    stripe.clone(),
-                    Span::styled(ellipsize(&s.thread.goal, w.saturating_sub(1)), title_style),
-                ]));
+                for x in title(&s.thread.goal, w.saturating_sub(1)) {
+                    lines.push(Line::from(vec![
+                        stripe.clone(),
+                        Span::styled(x, title_style),
+                    ]));
+                }
                 let (why, stale) = reason(s);
                 let when = s.claim.as_ref().map(|c| age(now, c.at)).unwrap_or_default();
                 let room = w.saturating_sub(1);
@@ -302,6 +300,9 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
                 }
             }
         }
+        if selected {
+            sel = (start, lines.len());
+        }
     }
     if panel.skipped > 0 {
         lines.push(Line::raw(""));
@@ -313,7 +314,19 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
         };
         lines.push(Line::styled(ellipsize(&text, w), stale_style()));
     }
-    (lines, sel_line)
+    (lines, sel)
+}
+
+/// A row's title: the goal wrapped to at most two lines of `w` cells, the
+/// second ending with `…` when the goal goes on.
+fn title(goal: &str, w: usize) -> Vec<String> {
+    let mut lines = wrap(goal, w);
+    if lines.len() > 2 {
+        lines.truncate(2);
+        // Fits as is, or is cut a cell short to make room.
+        lines[1] = ellipsize(&format!("{}…", lines[1]), w);
+    }
+    lines
 }
 
 /// One unclaimed piece of evidence: a striped title, then the striped
@@ -391,34 +404,55 @@ fn picker_lines(panel: &ThreadsPanel, w: usize) -> Vec<Line<'static>> {
     l
 }
 
-/// The recall card for the panel's open thread; empty when it has none.
-fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
-    let Some(s) = panel.card_thread() else {
-        return Vec::new();
-    };
-    let label = |text: &str| Line::styled(text.to_string(), dim());
-    let plain = |text: String| Line::styled(text, theme::normal_text());
-    let mut l = vec![label("← Esc back"), Line::raw("")];
-    for x in wrap(&s.thread.id, w) {
-        l.push(Line::styled(
-            x,
-            theme::normal_text().add_modifier(Modifier::BOLD),
-        ));
-    }
+/// The card's back control, at the left of its top row. A click on it goes
+/// back to the list ([`is_back`]).
+pub const BACK: &str = "← Esc";
+
+/// Whether a click at `(col, row)`, relative to the panel, is on the card's
+/// back control.
+pub fn is_back(col: u16, row: u16) -> bool {
+    row == 0 && (col as usize) < BACK.width()
+}
+
+/// The card's top row: the back control at the left, the group and the age
+/// of the newest report at the right. The group name gives way before the
+/// age does.
+fn card_top(s: &Shown, w: usize, now: Time) -> Line<'static> {
     let when = s
         .claim
         .as_ref()
         .map(|c| format!(" · {}", age(now, c.at)))
         .unwrap_or_default();
-    l.push(Line::from(vec![
+    let room = w.saturating_sub(BACK.width() + 1 + when.width());
+    let group = ellipsize(s.group.label(), room);
+    let gap = w.saturating_sub(BACK.width() + group.width() + when.width());
+    Line::from(vec![
+        Span::styled(BACK, dim()),
+        Span::raw(" ".repeat(gap)),
         Span::styled(
-            s.group.label().to_string(),
+            group,
             Style::new()
                 .fg(colour(s.group))
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(when, dim()),
-    ]));
+    ])
+}
+
+/// The recall card for the panel's open thread: its top row, then the rest;
+/// `None` when no card is open.
+fn card_lines(
+    panel: &ThreadsPanel,
+    w: usize,
+    now: Time,
+) -> Option<(Line<'static>, Vec<Line<'static>>)> {
+    let s = panel.card_thread()?;
+    let label = |text: &str| Line::styled(text.to_string(), dim());
+    let plain = |text: String| Line::styled(text, theme::normal_text());
+    let mut l = vec![Line::raw(""), label("Goal")];
+    for x in wrap(&s.thread.goal, w) {
+        l.push(plain(x));
+    }
     // Forced to needs you, the report's waiting-on is out of date: say
     // what forced it instead.
     if let Some(why) = forced(s) {
@@ -441,10 +475,14 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
         .priority
         .as_deref()
         .map(|p| panel.priorities.describe(p));
+    // When the thread needs me, waiting on and Next say what to do;
+    // progress is the agent's story and waits.
+    let progress = claim
+        .and_then(|c| c.progress.as_deref())
+        .filter(|_| s.group != Group::NeedsYou);
     let fields = [
-        ("Goal", Some(s.thread.goal.as_str())),
         ("Priority", priority.as_deref()),
-        ("Progress", claim.and_then(|c| c.progress.as_deref())),
+        ("Progress", progress),
         ("Next", claim.and_then(|c| c.next.as_deref())),
         (
             "Parked because",
@@ -459,15 +497,6 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
         for x in wrap(v, w) {
             l.push(plain(x));
         }
-    }
-    if let Some(c) = claim {
-        l.push(label("Last report"));
-        let when = match age(now, c.at) {
-            a if a == "now" => "just now".to_string(),
-            a => format!("{a} ago"),
-        };
-        let text = format!("{when} by {}", c.by);
-        l.push(plain(ellipsize(&text, w)));
     }
     let facts = crate::thread::facts::lines(&s.thread, &panel.facts);
     if s.resolved.unverified || !facts.is_empty() {
@@ -520,6 +549,15 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
             l.push(plain(ellipsize(&x, w)));
         }
     }
+    if let Some(c) = claim {
+        l.push(label("Last report"));
+        let when = match age(now, c.at) {
+            a if a == "now" => "just now".to_string(),
+            a => format!("{a} ago"),
+        };
+        let text = format!("{when} by {}", c.by);
+        l.push(plain(ellipsize(&text, w)));
+    }
     let hints = hints();
     if !hints.is_empty() {
         l.push(Line::raw(""));
@@ -532,7 +570,7 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
             l.push(Line::styled(x, Style::new().fg(theme::RED)));
         }
     }
-    l
+    Some((card_top(s, w, now), l))
 }
 
 #[cfg(test)]

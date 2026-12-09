@@ -201,7 +201,7 @@ fn draw_divider(f: &mut Frame, area: Rect, focus: Focus) {
 /// `frame` is the whole pane.
 pub fn handle_event(app: &mut App, ev: &Event, frame: Rect) {
     match shows(app) {
-        Shows::Threads => threads::handle_event(app, ev),
+        Shows::Threads => threads::handle_event(app, ev, frame),
         Shows::Feed => {
             if is_switch_key(ev) && app.threads.is_some() {
                 if let Some(stack) = app.stack.as_mut() {
@@ -257,7 +257,7 @@ fn stacked_event(app: &mut App, ev: &Event, frame: Rect) {
                 return;
             }
             match stack.focus {
-                Focus::Threads => threads::handle_event(app, ev),
+                Focus::Threads => threads::handle_event(app, ev, l.threads),
                 Focus::Feed => feed_event(app, ev, l.feed),
             }
         }
@@ -288,6 +288,7 @@ fn stacked_event(app: &mut App, ev: &Event, frame: Rect) {
                 feed_event(app, ev, l.feed);
             } else if m.row < l.threads.y + l.threads.height && pressed {
                 stack.focus = Focus::Threads;
+                threads::handle_event(app, ev, l.threads);
             }
         }
         _ => {}

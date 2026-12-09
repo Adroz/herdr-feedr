@@ -1,9 +1,8 @@
 ---
 source: src/tui/threads/tests.rs
-assertion_line: 703
 expression: "d.screen().join(\"\\n\")"
 ---
-0 need you · 0 working · facts 2m
+facts 2m
 
 ▾ Waiting on others 1
 ▌Bump the parser dependency

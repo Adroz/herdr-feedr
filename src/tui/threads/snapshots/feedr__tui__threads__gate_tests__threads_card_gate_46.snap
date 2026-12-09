@@ -2,14 +2,10 @@
 source: src/tui/threads/gate_tests.rs
 expression: "d.screen().join(\"\\n\")"
 ---
-← Esc back
+← Esc                      Agent working · 30m
 
-add-retry
-Agent working · 30m
 Goal
 Add retry
-Last report
-30m ago by claude:worker
 Facts
 · unverified: no evidence
 Gate · failed · 5m ago
@@ -17,5 +13,7 @@ Gate · failed · 5m ago
   /r/fresh-eyes.md
 ✗ verify fail on abc1234
   /r/verify.md
+Last report
+30m ago by claude:worker
 
 g go to session · r re-pull · o open PR

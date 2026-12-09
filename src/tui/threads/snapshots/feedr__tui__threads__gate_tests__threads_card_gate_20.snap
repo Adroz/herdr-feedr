@@ -1,0 +1,23 @@
+---
+source: src/tui/threads/gate_tests.rs
+expression: "d.screen().join(\"\\n\")"
+---
+← Esc back
+
+add-retry
+Agent working · 30m
+Goal
+Add retry
+Last report
+30m ago by claude:w…
+Facts
+· unverified: no ev…
+Gate · failed · 5m
+ago
+✓ fresh-eyes pass o…
+  /r/fresh-eyes.md
+✗ verify fail on ab…
+  /r/verify.md
+
+r re-pull · o open
+PR

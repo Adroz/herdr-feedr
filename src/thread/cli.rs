@@ -113,27 +113,30 @@ pub enum ThreadCmd {
     #[command(hide = true)]
     Dismiss { evidence: String },
     /// Record one done-gate check
-    #[command(hide = true)]
     Gate {
         id: String,
+        /// Which check
         #[arg(long, value_enum)]
         check: GateCheck,
+        /// running when it starts; pass, fail or blocked when it ends
         #[arg(long, value_enum)]
         outcome: GateOutcome,
+        /// The commit the check ran on
         #[arg(long)]
         sha: Option<String>,
+        /// A hash of the uncommitted diff the check ran on
         #[arg(long)]
         diff_hash: Option<String>,
+        /// The check's report (required for pass and fail)
         #[arg(long)]
         report: Option<String>,
+        /// Why the check is blocked (required for blocked)
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Confirm a gated thread is done
-    #[command(hide = true)]
+    /// Confirm a thread is done (the human's word, not its agent's)
     Confirm { id: String },
-    /// Mark a confirmed thread done
-    #[command(hide = true)]
+    /// Mark a thread done: needs a passed gate (if it has a diff) and a confirm
     Done { id: String },
     /// Move done and parked threads to the archive
     #[command(hide = true)]
@@ -403,8 +406,33 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         ThreadCmd::Attach { .. } | ThreadCmd::Dismiss { .. } => {
             return not_built("attach/dismiss", "10.6")
         }
-        ThreadCmd::Gate { .. } | ThreadCmd::Confirm { .. } | ThreadCmd::Done { .. } => {
-            return not_built("gate/confirm/done", "10.9")
+        ThreadCmd::Gate {
+            id,
+            check,
+            outcome,
+            sha,
+            diff_hash,
+            report,
+            reason,
+        } => {
+            let args = super::gate::GateArgs {
+                check,
+                outcome,
+                sha,
+                diff_hash,
+                report,
+                reason,
+            };
+            super::gate::record(&store, &id, args, &author(None, false)?)?
+        }
+        ThreadCmd::Confirm { id } => super::gate::confirm(&store, &id, &author(None, false)?)?,
+        ThreadCmd::Done { id } => {
+            let facts = load_facts(&store);
+            let ctx = Context {
+                now: clock::now()?,
+                facts: &facts,
+            };
+            super::gate::done(&store, &id, &ctx, &author(None, false)?)?
         }
         ThreadCmd::Archive { .. } => return not_built("archive", "10.12"),
         ThreadCmd::Pull { id } => {
@@ -549,6 +577,7 @@ fn to_json(t: &Thread, ctx: &Context) -> Value {
         "stale": r.stale,
         "unverified": r.unverified,
         "facts": facts_json(t, ctx.facts),
+        "gate": super::gate::latest(t),
         "evidence": t.evidence,
         "tags": t.tags,
         "priority": t.priority,
@@ -625,6 +654,19 @@ fn show_text(t: &Thread, ctx: &Context) -> String {
             let _ = writeln!(out, "  {} {text}", mark.glyph());
         }
     }
+    if let Some(g) = super::gate::latest(t) {
+        let mut head = format!("gate: {}", g.status.as_str());
+        if g.failed_rounds > 0 {
+            head.push_str(&format!(" · failed rounds: {}", g.failed_rounds));
+        }
+        if !g.current {
+            head.push_str(" · before the newest report");
+        }
+        let _ = writeln!(out, "{head}");
+        for c in &g.checks {
+            let _ = writeln!(out, "  {}", c.text());
+        }
+    }
     let _ = writeln!(out, "\nlog:");
     for e in &t.log {
         let Some(s) = e.known() else {
@@ -672,7 +714,24 @@ fn entry_text(e: &Entry) -> String {
         Entry::Note { text } => format!("note: {text}"),
         Entry::Attach { evidence } => format!("attach {evidence}"),
         Entry::Dismiss { evidence } => format!("dismiss {evidence}"),
-        Entry::Gate { check, outcome, .. } => format!("gate {check:?} {outcome:?}"),
+        Entry::Gate {
+            check,
+            outcome,
+            sha,
+            diff_hash,
+            report,
+            reason,
+        } => format!(
+            "gate {}",
+            super::gate::check_text(
+                *check,
+                *outcome,
+                sha.as_deref(),
+                diff_hash.as_deref(),
+                report.as_deref(),
+                reason.as_deref(),
+            )
+        ),
         Entry::Confirm => "confirm".to_string(),
         Entry::Steer { text } => format!("steer: {text}"),
     }

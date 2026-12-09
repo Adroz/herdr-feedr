@@ -186,7 +186,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
 
-The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `pull`, `goto`, `watch`) and the `list --done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
+The other v1 verbs (`attach`, `dismiss`, `archive`, `pull`, `goto`, `watch`) and the `list --done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
 
 ### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
 
@@ -257,7 +257,21 @@ _Not built yet._
 
 ### 10.9 Done gate, confirm and done ([#72](https://github.com/Adroz/herdr-feedr/issues/72))
 
-_Not built yet._
+**Gate checks.** `feedr thread gate <id> --check fresh-eyes|verify --outcome running|pass|fail|blocked (--sha S | --diff-hash H) [--report PATH] [--reason WHY]` appends a `gate` log entry: the check, its outcome, the commit SHA or the hash of the uncommitted diff it ran on, and its report path. Every check needs `--sha` or `--diff-hash`; `pass` and `fail` need `--report`, and `blocked` needs `--reason`. `running` records that a check has started. A final thread takes no gate checks. The author resolves as for `note` (§10.1); the overseer records the checks from its own session.
+
+**Rounds.** A round is the gate entries after one report and before the next, so each report opens a new round (except the `done` report, which closes the thread on the round before it). In a round, each check counts by its newest entry, so a check re-run after a block replaces the blocked entry. A round is **failed** if a check failed, else **blocked** if a check is blocked, else **gating** if a check is running, else **passed**. Failed rounds are counted since the last passed round; blocked and gating rounds don't count. Only the **current round** (after the newest report) acts on the state, after done and parked and with the facts (§10.3):
+
+- failed, first failed round: a thread claiming ready to close shows **agent working** (the overseer sends the findings to the agent). Facts that force waiting on me still win.
+- failed, second or later failed round: forces **waiting on me**, reason `gate-failed-twice`.
+- blocked: forces **waiting on me**, reason `gate-blocked`.
+
+The agent's next report opens a new round, so the forced state lasts until it reports again.
+
+**Stale rule 5 `gate-outdated`.** The current round passed, and either a check in it passed on a different SHA or diff hash from the round's newest entry (`gate passed on an older diff`), or the round's newest SHA matches no head SHA the facts hold for the thread's PRs (`gate passed on abc1234, head now def5678`). SHAs match when one starts with the other and the shorter has at least 7 characters.
+
+**Confirm and done.** `feedr thread confirm <id>` appends a `confirm` entry (author as for `note`). A session the thread holds as evidence can't confirm it. `feedr thread done <id>` appends a `done` report, which is final, and is refused unless, after the newest report: the thread has a passed, not stale current round, if it has a diff (any PR evidence, or any gate check that named a SHA or diff hash); and there is a confirm. The refusal says which is missing.
+
+**Showing it.** `show --json` and `list --json` add `gate`: the newest round, or `null` when the thread was never gated: `{status: "gating"|"passed"|"failed"|"blocked", failed_rounds, current, at, checks: [{check, outcome, sha?, diff_hash?, report?, reason?, at, by}]}`, one element per check (its newest entry). `show` prints a `gate:` line and one line per check. In the threads pane, a ready-to-close thread with a running check (in a gating round) reads `ready to close · gating` (yellow if stale; the card says why). A blocked gate reads `gate blocked: <reason>`, and a second failed round `gate failed twice`. The card's Gate section, after Facts, is headed `Gate · <status> · <age> ago` (`failed twice` from the second failed round; `· before the newest report` when the round isn't current), then each check: `✓`/`✗`/`·`, the check, its outcome and SHA (`verify fail on abc1234`), with its reason and report path indented below.
 
 ### 10.10 Overseer ([#73](https://github.com/Adroz/herdr-feedr/issues/73))
 

@@ -480,3 +480,19 @@ fn puller_once_reports_every_failing_source() {
         .stderr(predicates::str::contains("API rate limit exceeded"))
         .stderr(predicates::str::contains("curl"));
 }
+
+/// Started by herdr, the puller exits once herdr's socket is gone, before
+/// it pulls anything (#66).
+#[test]
+fn the_puller_exits_when_the_herdr_that_started_it_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let gh = fake(home.path(), "gh", &[]);
+    thread(home.path())
+        .env("FEEDR_GH_BIN", &gh.path)
+        .env("HERDR_SOCKET_PATH", home.path().join("gone.sock"))
+        .arg("puller")
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .success();
+    assert!(gh.calls().is_empty(), "pulled after herdr was gone");
+}

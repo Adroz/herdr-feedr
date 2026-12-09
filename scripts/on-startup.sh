@@ -4,7 +4,7 @@
 #
 # The puller (`feedr thread puller`, SPEC §10.3) runs in the background, detached from this
 # hook, and pulls GitHub every 2 minutes. Only one runs at a time: a second exits at once, so
-# starting one on every herdr start is safe.
+# starting one on every herdr start is safe. It exits once herdr's socket stops accepting connections.
 #
 # herdr's session file records a plugin pane as only its cwd and label, not its command,
 # so a restored session reopens every sidebar and threads pane as a bare shell in the plugin root.

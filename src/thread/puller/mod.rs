@@ -25,6 +25,9 @@ pub const GH_ENV: &str = "FEEDR_GH_BIN";
 /// inside GitHub's search and GraphQL limits.
 pub const GITHUB_EVERY: Duration = Duration::from_secs(120);
 
+/// How long one `gh` call may run before the puller gives up on it.
+pub const GH_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// How often the loop pulls CI (SPEC §10.7).
 pub const CI_EVERY: Duration = Duration::from_secs(300);
 
@@ -46,9 +49,7 @@ fn gh_graphql(query: &str, vars: &[Var]) -> Result<Value> {
             Var::Int(k, val) => cmd.arg("-F").arg(format!("{k}={val}")),
         };
     }
-    let out = cmd
-        .stdin(std::process::Stdio::null())
-        .output()
+    let out = rest::output_within(&mut cmd, GH_TIMEOUT)
         .map_err(|e| anyhow!("cannot run {}: {e}", bin.to_string_lossy()))?;
     match serde_json::from_slice::<Value>(&out.stdout) {
         Ok(v) => Ok(v),
@@ -328,6 +329,16 @@ fn archive_old_or_warn(store: &Store, now: Time) {
 /// 2 minutes, CI every 5), for ever
 /// (or once with `once`, failing if the pull fails). Only one runs at a time: a second exits at once,
 /// quietly, so the startup hook can start one on every herdr start.
+/// Set by herdr in the processes it starts, the startup hook's puller among
+/// them: the herdr that started the puller listens there.
+const HERDR_SOCKET_ENV: &str = "HERDR_SOCKET_PATH";
+
+/// True when nothing listens at herdr's socket any more. Only a connect, not
+/// a request: the puller never calls herdr.
+fn herdr_gone(socket: &std::path::Path) -> bool {
+    std::os::unix::net::UnixStream::connect(socket).is_err()
+}
+
 pub fn run(store: &Store, once: bool) -> Result<()> {
     std::fs::create_dir_all(store.dir())?;
     let _only = match lock::acquire(&store.dir().join("puller"), Duration::ZERO) {
@@ -335,8 +346,16 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
         Err(LockError::Timeout { .. }) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
+    let herdr = (!once)
+        .then(|| std::env::var_os(HERDR_SOCKET_ENV))
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
     let mut next_ci = Instant::now();
     loop {
+        if herdr.as_deref().is_some_and(herdr_gone) {
+            return Ok(());
+        }
         archive_old_or_warn(store, clock::now()?);
         // One read of config.toml per turn, shared by every source.
         let cfg = config::load_threads_config(&config::default_config_dir());
@@ -366,5 +385,27 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
             eprintln!("feedr: puller: {e}");
         }
         std::thread::sleep(GITHUB_EVERY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn herdr_is_gone_when_nothing_listens_at_its_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("herdr.sock");
+        assert!(herdr_gone(&sock));
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(!herdr_gone(&sock));
+        drop(listener);
+        // On macOS a child another test forks in the moment between bind
+        // and close-on-exec can hold the listener until it execs: wait.
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            herdr_gone(&sock)
+        });
+        assert!(gone, "a socket file nobody listens on");
     }
 }

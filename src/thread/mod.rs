@@ -10,11 +10,14 @@ pub mod cli;
 pub mod clock;
 pub mod facts;
 pub mod gate;
+pub mod goto;
 pub mod hooks;
+pub mod live;
 pub mod priorities;
 pub mod puller;
 pub mod resolve;
 pub mod store;
+pub mod tokens;
 
 use crate::feed::AgentRef;
 use anyhow::{anyhow, bail, Result};

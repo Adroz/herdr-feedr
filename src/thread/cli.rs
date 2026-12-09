@@ -3,11 +3,14 @@
 //! and fail with "not built yet".
 
 use super::facts::{self, FactsCache};
+use super::live::Live;
 use super::priorities::{self, Priorities};
 use super::resolve::{self, Context};
 use super::store::Store;
 use super::{clock, Author, ClaimedState, Entry, Evidence, GateCheck, GateOutcome, Thread, Time};
+use super::{goto, tokens};
 use crate::identity;
+use crate::tui::socket::UnixSocketClient;
 use anyhow::{anyhow, bail, Result};
 use clap::{Subcommand, ValueEnum};
 use serde::Deserialize;
@@ -257,7 +260,9 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             t.scratch_dir = scratch_dir;
             append_report(&mut t, report, now, &author);
             store.save(&lock, &t)?;
+            drop(lock);
             println!("{id}");
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Report {
             id,
@@ -290,6 +295,8 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 store.save(&lock, &t)?;
                 println!("{}", t.id);
             }
+            drop(lock);
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Note { id, text } => {
             let text = one_line(&text, "note")?;
@@ -342,14 +349,13 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 },
             );
             store.save(&lock, &t)?;
+            drop(lock);
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Show { id, json } => {
             let t = store.load(&id)?;
             let facts = load_facts(&store);
-            let ctx = Context {
-                now: clock::now()?,
-                facts: &facts,
-            };
+            let ctx = context(&facts)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&to_json(&t, &ctx))?);
             } else {
@@ -368,10 +374,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 return not_built("list --done-since/--archived", "10.12");
             }
             let facts = load_facts(&store);
-            let ctx = Context {
-                now: clock::now()?,
-                facts: &facts,
-            };
+            let ctx = context(&facts)?;
             let mut rows: Vec<(Thread, resolve::Resolved)> = store
                 .list_live()?
                 .into_iter()
@@ -428,9 +431,11 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         ThreadCmd::Confirm { id } => super::gate::confirm(&store, &id, &author(None, false)?)?,
         ThreadCmd::Done { id } => {
             let facts = load_facts(&store);
+            // The gate's checks need only the facts, not herdr.
             let ctx = Context {
                 now: clock::now()?,
                 facts: &facts,
+                live: None,
             };
             super::gate::done(&store, &id, &ctx, &author(None, false)?)?
         }
@@ -444,7 +449,12 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             }
         }
         ThreadCmd::Puller { once } => super::puller::run(&store, once)?,
-        ThreadCmd::Goto { .. } => return not_built("goto", "10.4"),
+        ThreadCmd::Goto { id } => {
+            let t = store.load(&id)?;
+            let mut herdr = UnixSocketClient::from_env();
+            let live = Live::query(&mut herdr, clock::now()?).unwrap_or_default();
+            println!("{}", goto::goto(&t, &live, &mut herdr)?);
+        }
         ThreadCmd::Watch => return not_built("watch", "10.10"),
         ThreadCmd::Hook { hook } => match hook {
             HookCmd::SessionStart => super::hooks::session_start(&store, std::io::stdin())?,
@@ -460,6 +470,16 @@ fn load_facts(store: &Store) -> FactsCache {
     FactsCache::load(store.dir()).unwrap_or_else(|e| {
         eprintln!("feedr: warning: {e:#}");
         FactsCache::default()
+    })
+}
+
+/// What the resolver needs, with herdr's agents when herdr answers.
+fn context(facts: &FactsCache) -> Result<Context<'_>> {
+    let now = clock::now()?;
+    Ok(Context {
+        now,
+        facts,
+        live: Live::query(&mut UnixSocketClient::from_env(), now),
     })
 }
 

@@ -464,6 +464,8 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 }
             }
             store.save(&lock, &t)?;
+            drop(lock);
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Dismiss { evidence } => {
             let ev: Evidence = evidence.parse()?;
@@ -498,9 +500,13 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 report,
                 reason,
             };
-            super::gate::record(&store, &id, args, &author(None, false)?)?
+            super::gate::record(&store, &id, args, &author(None, false)?)?;
+            tokens::push_from_cli(&store, clock::now()?);
         }
-        ThreadCmd::Confirm { id } => super::gate::confirm(&store, &id, &author(None, false)?)?,
+        ThreadCmd::Confirm { id } => {
+            super::gate::confirm(&store, &id, &author(None, false)?)?;
+            tokens::push_from_cli(&store, clock::now()?);
+        }
         ThreadCmd::Done { id } => {
             let facts = load_facts(&store);
             // The gate's checks need only the facts, not herdr.
@@ -509,7 +515,8 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 facts: &facts,
                 live: None,
             };
-            super::gate::done(&store, &id, &ctx, &author(None, false)?)?
+            super::gate::done(&store, &id, &ctx, &author(None, false)?)?;
+            tokens::push_from_cli(&store, ctx.now);
         }
         ThreadCmd::Archive { done_before } => {
             let before = parse_date(&done_before, "--done-before")?;

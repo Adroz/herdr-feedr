@@ -277,7 +277,9 @@ where
         app.reload(); // editor's save wins (spec §6, accepted for v1)
     }
     if let Some(panel) = app.threads.as_mut() {
-        panel.reload_if_dirty(app.clock.wall());
+        let now = app.clock.wall();
+        panel.reload_if_dirty(now);
+        panel.sync_tokens(app.herdr.as_mut(), now);
     }
     if let Some(ev) = host.next_event(POLL_TIMEOUT)? {
         let size = terminal.size()?;

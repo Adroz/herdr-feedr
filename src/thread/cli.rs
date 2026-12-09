@@ -533,11 +533,19 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             }
         }
         ThreadCmd::Pull { id } => {
-            let n = super::puller::pull_thread(&store, &id, clock::now()?)?;
-            match n {
-                0 => println!("{id}: no PRs to pull"),
-                1 => println!("{id}: pulled 1 PR"),
-                n => println!("{id}: pulled {n} PRs"),
+            let p = super::puller::pull_thread(&store, &id, clock::now()?)?;
+            let parts: Vec<String> = [(p.prs, "PR"), (p.tickets, "ticket"), (p.deploys, "deploy")]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| match n {
+                    1 => format!("1 {what}"),
+                    n => format!("{n} {what}s"),
+                })
+                .collect();
+            match (p.held, parts.is_empty()) {
+                (0, _) => println!("{id}: nothing to pull"),
+                (_, true) => println!("{id}: pulled nothing"),
+                _ => println!("{id}: pulled {}", parts.join(", ")),
             }
         }
         ThreadCmd::Puller { once } => super::puller::run(&store, once)?,

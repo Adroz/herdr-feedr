@@ -18,15 +18,6 @@ const TASK_FIELDS: &str = "name,permalink_url,completed,modified_at,\
 memberships.project.gid,memberships.section.gid,memberships.section.name";
 const STORY_FIELDS: &str = "resource_subtype,created_at,created_by.gid,created_by.name";
 
-/// One pull of every card the live threads hold, for the puller loop. It
-/// never fails: without config or a token, ticket evidence is recorded as
-/// unverified; other errors are recorded in the cache and printed.
-pub fn pull_or_warn(store: &Store, now: Time) {
-    if let Err(e) = pull(store, now) {
-        eprintln!("feedr: puller: {e:#}");
-    }
-}
-
 /// One full pull: fetch each live thread's cards and replace the source's
 /// entries. A card that fails is left out and its error recorded; the
 /// cards that worked are still written.
@@ -39,28 +30,8 @@ pub fn pull(store: &Store, now: Time) -> Result<usize> {
                 .map(|_| 0)
         }
     };
-    let api = cfg.api.as_deref().unwrap_or_default().trim_end_matches('/');
-    let mut ids: Vec<String> = store
-        .list_live()?
-        .iter()
-        .flat_map(|t| t.evidence.iter())
-        .filter_map(|a| match &a.evidence {
-            Evidence::Ticket { id } => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
-    ids.sort();
-    ids.dedup();
-    let mut entries = Vec::new();
-    let mut failed = Vec::new();
-    for id in &ids {
-        let got = fetch_card(api, id, &token)
-            .and_then(|(task, stories)| ticket_entry(id, &task, &stories, &cfg, now));
-        match got {
-            Ok(e) => entries.push(e),
-            Err(e) => failed.push(format!("{e:#}")),
-        }
-    }
+    let ids = held_ids(store)?;
+    let (entries, failed) = fetch_cards(&cfg, &token, &ids, now);
     let n = entries.len();
     FactsCache::update(store.dir(), |c| {
         c.replace_source(SOURCE, entries, now);
@@ -72,6 +43,69 @@ pub fn pull(store: &Store, now: Time) -> Result<usize> {
         Some(e) => bail!("ticket board: {e}"),
         None => Ok(n),
     }
+}
+
+/// Re-pull these cards only (`feedr thread pull`), merging their entries.
+/// Returns how many the board answered for; without config or a token,
+/// nothing is fetched and that is 0.
+pub fn pull_cards(store: &Store, ids: &[String], now: Time) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let cfg = config::load_threads_config(&config::default_config_dir()).tickets;
+    let Ok(token) = token(&cfg) else {
+        return Ok(0);
+    };
+    let (entries, failed) = fetch_cards(&cfg, &token, ids, now);
+    let n = entries.len();
+    FactsCache::update(store.dir(), |c| c.merge(entries))?;
+    match failed.first() {
+        Some(e) => bail!("ticket board: {e}"),
+        None => Ok(n),
+    }
+}
+
+/// Every card a live thread holds, attached or owned by a join.
+fn held_ids(store: &Store) -> Result<Vec<String>> {
+    let cache = FactsCache::load(store.dir())?;
+    let mut live = store.list_live()?;
+    crate::thread::matching::fill_joined(&mut live, &store.list_all()?, &cache);
+    let mut ids: Vec<String> = live
+        .iter()
+        .flat_map(|t| {
+            crate::thread::facts::checkable(t)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|ev| match ev {
+            Evidence::Ticket { id } => Some(id),
+            _ => None,
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Fetch each card: the entries that read, and why each other one failed.
+fn fetch_cards(
+    cfg: &ThreadTicketsConfig,
+    token: &str,
+    ids: &[String],
+    now: Time,
+) -> (Vec<(Evidence, FactEntry)>, Vec<String>) {
+    let api = cfg.api.as_deref().unwrap_or_default().trim_end_matches('/');
+    let mut entries = Vec::new();
+    let mut failed = Vec::new();
+    for id in ids {
+        let got = fetch_card(api, id, token)
+            .and_then(|(task, stories)| ticket_entry(id, &task, &stories, cfg, now));
+        match got {
+            Ok(e) => entries.push(e),
+            Err(e) => failed.push(format!("{e:#}")),
+        }
+    }
+    (entries, failed)
 }
 
 /// The personal token from the keychain, or why there is none.

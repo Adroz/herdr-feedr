@@ -133,28 +133,95 @@ fn with_held_prs(
     Ok(found)
 }
 
-/// Re-pull one thread now (`feedr thread pull <id>`): look up each of its
-/// PRs by number and replace only their entries. Returns how many PRs
-/// GitHub answered for.
-pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
+/// What a re-pull of one thread fetched: how many of its PRs, cards and
+/// deploys each source answered for, and how many it holds in all.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pulled {
+    pub held: usize,
+    pub prs: usize,
+    pub tickets: usize,
+    pub deploys: usize,
+}
+
+/// Re-pull one thread now (`feedr thread pull <id>`, `r`): look up each of
+/// its PRs, cards and deploys (attached, or owned by branch or join) and
+/// merge only their entries. Every source is tried; a source without
+/// config or a token is skipped. Fails with every failing source's error.
+pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<Pulled> {
     if store.is_archived(id) {
         bail!("thread {id} is archived; archived threads are not pulled");
     }
     let mut t = store.load(id)?;
     let facts = FactsCache::load(store.dir())?;
     super::matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, &facts);
-    let prs: Vec<(&str, u64)> = super::facts::checkable(&t)
-        .filter_map(|ev| match ev {
-            Evidence::Pr { repo, number } => Some((repo.as_str(), *number)),
-            _ => None,
+    let held: Vec<&Evidence> = super::facts::checkable(&t).collect();
+    let mut prs = Vec::new();
+    let mut cards = Vec::new();
+    let mut deploys = Vec::new();
+    for ev in &held {
+        match ev {
+            Evidence::Pr { repo, number } => prs.push((repo.as_str(), *number)),
+            Evidence::Ticket { id } => cards.push(id.clone()),
+            Evidence::Deploy { pipeline, build } => {
+                deploys.push((pipeline.as_str(), build.as_str()))
+            }
+            Evidence::Session(_) => {}
+        }
+    }
+    let mut errors = Vec::new();
+    let mut count = |r: Result<usize>| {
+        r.unwrap_or_else(|e| {
+            errors.push(format!("{e:#}"));
+            0
         })
-        .collect();
+    };
+    let out = Pulled {
+        held: held.len(),
+        prs: count(pull_prs(store, &prs, now)),
+        tickets: count(tickets::pull_cards(store, &cards, now)),
+        deploys: count(pull_deploys(store, &deploys, now)),
+    };
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        bail!("{}", errors.join("; "))
+    }
+}
+
+/// Look these PRs up by number and merge their entries.
+fn pull_prs(store: &Store, prs: &[(&str, u64)], now: Time) -> Result<usize> {
     if prs.is_empty() {
         return Ok(0);
     }
     let cfg = github_config();
-    let (query, vars) = github::prs_query(&prs);
+    let (query, vars) = github::prs_query(prs);
     let entries = github::prs_facts(&gh_graphql(&query, &vars)?, now, &cfg.labels)?;
+    let n = entries.len();
+    FactsCache::update(store.dir(), |c| c.merge(entries))?;
+    Ok(n)
+}
+
+/// Fetch these deploys by number and merge their entries. Without CI
+/// config or a token nothing is fetched.
+fn pull_deploys(store: &Store, deploys: &[(&str, &str)], now: Time) -> Result<usize> {
+    if deploys.is_empty() {
+        return Ok(0);
+    }
+    let cfg = config::load_threads_config(&config::default_config_dir()).ci;
+    let (Some(api), Some(service)) = (cfg.api.as_deref(), cfg.token_service.as_deref()) else {
+        return Ok(0);
+    };
+    let Some(token) = rest::keychain_token(service, None) else {
+        return Ok(0);
+    };
+    let api = api.trim_end_matches('/');
+    let mut entries = Vec::new();
+    for (pipeline, build) in deploys {
+        let url = format!("{api}/pipelines/{pipeline}/builds/{build}");
+        if let Some(resp) = ci_get(&url, &token)? {
+            entries.push(ci::build_facts(pipeline, &resp, &cfg, now)?);
+        }
+    }
     let n = entries.len();
     FactsCache::update(store.dir(), |c| c.merge(entries))?;
     Ok(n)
@@ -209,13 +276,15 @@ fn fetch_ci(
     cfg: &ThreadCiConfig,
     now: Time,
 ) -> Result<ci::CiFacts> {
-    let held: std::collections::BTreeSet<String> = store
-        .list_live()?
+    let cache = FactsCache::load(store.dir())?;
+    let mut live = store.list_live()?;
+    super::matching::fill_joined(&mut live, &store.list_all()?, &cache);
+    let held: std::collections::BTreeSet<String> = live
         .iter()
         .filter(|t| !t.claim().is_some_and(|c| c.state.is_final()))
-        .flat_map(|t| t.evidence.iter())
-        .filter(|a| matches!(a.evidence, Evidence::Deploy { .. }))
-        .map(|a| a.evidence.to_string())
+        .flat_map(|t| super::facts::checkable(t).cloned().collect::<Vec<_>>())
+        .filter(|ev| matches!(ev, Evidence::Deploy { .. }))
+        .map(|ev| ev.to_string())
         .collect();
     let mut out = ci::CiFacts::default();
     for p in &cfg.pipelines {
@@ -275,12 +344,23 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
             ci = pull_ci(store, clock::now()?);
         }
         let github = pull_github(store, clock::now()?).map(|_| ());
-        tickets::pull_or_warn(store, clock::now()?);
-        if once {
-            return github.and(ci);
-        }
-        for e in [ci.err(), github.err()].into_iter().flatten() {
+        // A card the board refuses doesn't fail the pull (SPEC §10.8).
+        if let Err(e) = tickets::pull(store, clock::now()?) {
             eprintln!("feedr: puller: {e:#}");
+        }
+        let errors: Vec<String> = [ci.err(), github.err()]
+            .into_iter()
+            .flatten()
+            .map(|e| format!("{e:#}"))
+            .collect();
+        if once {
+            return match errors.as_slice() {
+                [] => Ok(()),
+                _ => Err(anyhow!("{}", errors.join("; "))),
+            };
+        }
+        for e in errors {
+            eprintln!("feedr: puller: {e}");
         }
         std::thread::sleep(GITHUB_EVERY);
     }

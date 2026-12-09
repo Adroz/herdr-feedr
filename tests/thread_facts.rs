@@ -339,7 +339,7 @@ fn pull_on_a_thread_without_prs_calls_nothing() {
     let out = ok(thread(home.path())
         .env("FEEDR_GH_BIN", &gh.path)
         .args(["pull", &id]));
-    assert_eq!(out, "manual-work: no PRs to pull\n");
+    assert_eq!(out, "manual-work: nothing to pull\n");
     assert!(gh.calls().is_empty());
     thread(home.path())
         .args(["pull", "no-such-thread"])

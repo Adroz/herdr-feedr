@@ -1,0 +1,20 @@
+---
+source: src/tui/threads/tests.rs
+assertion_line: 220
+expression: "d.screen().join(\"\\n\")"
+---
+← Esc back
+
+add-retry
+Needs you · 2h
+→ you: rebase and fix CI
+Goal
+Add retry to the upload client
+Progress
+Draft PR open; tests green locally.
+Next
+Rebase, get CI green, mark ready.
+Last report
+2h ago by claude:0198f3ab
+Sessions
+claude:0198f3ab

@@ -21,6 +21,9 @@ const MAX_SLUG: usize = 32;
 /// Words of the goal an id keeps.
 const MAX_WORDS: usize = 5;
 
+/// A thread file that didn't read: its id and why.
+pub type Skipped = (String, anyhow::Error);
+
 pub struct Store {
     dir: PathBuf,
 }
@@ -41,7 +44,6 @@ impl Store {
         Store::new(dir)
     }
 
-    #[allow(dead_code)] // read by the puller and the panel's watcher (SPEC §10.2-3)
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -89,14 +91,25 @@ impl Store {
     /// Every live (not archived) thread, by id. A file that doesn't parse
     /// is warned about and skipped, so one bad file can't hide the rest.
     pub fn list_live(&self) -> Result<Vec<Thread>> {
+        let (out, skipped) = self.load_live()?;
+        for (id, e) in skipped {
+            eprintln!("feedr: warning: skipping thread {id}: {e:#}");
+        }
+        Ok(out)
+    }
+
+    /// Every live thread that reads, and the id and error of each that
+    /// doesn't, for callers that can't print to stderr (the threads pane).
+    pub fn load_live(&self) -> Result<(Vec<Thread>, Vec<Skipped>)> {
         let mut out = Vec::new();
+        let mut skipped = Vec::new();
         for id in ids_in(&self.dir)? {
             match self.load(&id) {
                 Ok(t) => out.push(t),
-                Err(e) => eprintln!("feedr: warning: skipping thread {id}: {e:#}"),
+                Err(e) => skipped.push((id, e)),
             }
         }
-        Ok(out)
+        Ok((out, skipped))
     }
 
     /// A new id for `goal`: its [`slug`], with `-2`, `-3`, … added when a

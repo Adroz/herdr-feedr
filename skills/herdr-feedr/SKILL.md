@@ -122,7 +122,7 @@ working, not an obstacle to route around.
 
 - `feedr sweep` archives completed items. The human runs it. You don't.
 - The `# Done` region at the bottom of the file is an archive. Don't claim from it, don't edit it.
-- `feedr sidebar` launches the human's TUI pane. You have no reason to run it.
+- `feedr sidebar` and `feedr threads` launch the human's TUI panes. You have no reason to run them.
 - `feedr skill install` / `feedr skill status` manage this skill file's installed copies —
   the human's business, not part of working the feed.
 - `feedr thread …` records work threads, which are separate from the feed. Use it only

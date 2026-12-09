@@ -10,7 +10,6 @@ pub trait Clock {
     /// The local calendar date, for stamping swept items.
     fn today(&self) -> chrono::NaiveDate;
     /// Wall-clock now, for ages such as "2 h" next to a thread report.
-    #[allow(dead_code)] // first read by the threads panel (SPEC §10.2)
     fn wall(&self) -> chrono::DateTime<chrono::FixedOffset>;
 }
 

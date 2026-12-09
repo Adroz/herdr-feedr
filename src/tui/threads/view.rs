@@ -1,0 +1,345 @@
+//! Drawing the threads pane (SPEC §10.2): the grouped list, or one thread's
+//! recall card in its place.
+
+use super::{hints, Group, Row, Shown, ThreadsPanel};
+use crate::thread::resolve::Reason;
+use crate::thread::{ClaimedState, Evidence, Time};
+use crate::tui::app::App;
+use crate::tui::theme;
+use crate::tui::view::ellipsize;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
+
+pub fn colour(g: Group) -> Color {
+    match g {
+        Group::NeedsYou => theme::RED,
+        Group::ReadyToClose => theme::GREEN,
+        // Not yellow: yellow is kept for stale reasons.
+        Group::WaitingOnOthers => theme::PEACH,
+        Group::AgentWorking => theme::LAVENDER,
+        Group::Parked => theme::OVERLAY0,
+        Group::Unclaimed => theme::MAUVE,
+    }
+}
+
+fn dim() -> Style {
+    Style::new().fg(theme::OVERLAY1)
+}
+
+fn stale_style() -> Style {
+    Style::new().fg(theme::YELLOW)
+}
+
+/// A duration as the pane shows ages: `now`, `5m`, `2h`, `3d`, `2w`.
+pub fn age(now: Time, then: Time) -> String {
+    let mins = (now - then).num_minutes().max(0);
+    match mins {
+        0 => "now".into(),
+        1..=59 => format!("{mins}m"),
+        60..=1439 => format!("{}h", mins / 60),
+        1440..=20159 => format!("{}d", mins / 1440),
+        _ => format!("{}w", mins / 10080),
+    }
+}
+
+fn reason_text(r: Reason) -> &'static str {
+    match r {
+        Reason::CiRed => "CI red",
+        Reason::ChangesRequested => "changes requested",
+        Reason::Conflicted => "conflicted",
+        Reason::TicketComment => "ticket comment",
+        Reason::GateFailedTwice => "gate failed twice",
+        Reason::GateBlocked => "gate blocked",
+    }
+}
+
+/// The row's short reason, and whether it is a stale warning: the first
+/// stale flag's why, else the forced-state reasons, else what the newest
+/// report says the thread waits on.
+pub fn reason(s: &Shown) -> (String, bool) {
+    if let Some(st) = s.resolved.stale.first() {
+        return (st.why.clone(), true);
+    }
+    if !s.resolved.reasons.is_empty() {
+        let parts: Vec<&str> = s.resolved.reasons.iter().map(|r| reason_text(*r)).collect();
+        return (parts.join(" · "), false);
+    }
+    let claim = s.claim.as_ref();
+    let said = claim
+        .and_then(|c| c.waiting_on.clone())
+        .or_else(|| claim.and_then(|c| c.park_reason.clone()));
+    let text = said.unwrap_or_else(|| {
+        match s.resolved.state {
+            ClaimedState::WaitingOnMe => "needs you",
+            ClaimedState::WaitingOnOthers => "waiting",
+            ClaimedState::AgentWorking => "working",
+            ClaimedState::ReadyToClose => "ready to close",
+            ClaimedState::Parked => "parked",
+            ClaimedState::Done => "done",
+        }
+        .to_string()
+    });
+    (text, false)
+}
+
+/// Split `s` into lines of at most `w` cells, at spaces. A word wider than
+/// `w` is cut with `…`.
+pub fn wrap(s: &str, w: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        let word = ellipsize(word, w);
+        if !cur.is_empty() && cur.width() + 1 + word.width() > w {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&word);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+pub fn draw(f: &mut Frame, area: Rect, app: &mut App) {
+    let now = app.clock.wall();
+    let Some(panel) = app.threads.as_mut() else {
+        return;
+    };
+    let lines = if panel.card.is_some() {
+        card_lines(panel, area.width as usize, now)
+    } else {
+        Vec::new()
+    };
+    if !lines.is_empty() {
+        let max = lines.len().saturating_sub(area.height as usize);
+        panel.card_scroll = panel.card_scroll.min(max);
+        let scroll = panel.card_scroll as u16;
+        f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
+        return;
+    }
+    let (lines, sel_line) = list_lines(panel, area.width as usize, now);
+    let h = area.height as usize;
+    // Keep both lines of the selected row on screen.
+    let scroll = (sel_line + 2).saturating_sub(h);
+    f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), area);
+}
+
+/// The list's lines, and the line the cursor is on.
+fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>, usize) {
+    let need = panel.count(Group::NeedsYou);
+    let working = panel.count(Group::AgentWorking);
+    let head = ellipsize(&format!("{need} need you"), w);
+    let rest = ellipsize(
+        &format!(" · {working} working"),
+        w.saturating_sub(head.width()),
+    );
+    let top = Line::from(vec![
+        Span::styled(
+            head,
+            Style::new().fg(theme::RED).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(rest, dim()),
+    ]);
+    let mut lines = vec![top, Line::raw("")];
+    if let Some(e) = &panel.error {
+        lines.push(Line::styled(ellipsize(e, w), Style::new().fg(theme::RED)));
+    }
+    let rows = panel.rows();
+    if rows.is_empty() && panel.error.is_none() {
+        lines.push(Line::styled("No open threads.", dim()));
+    }
+    let sel = panel.selected();
+    let mut sel_line = 0;
+    for (ri, r) in rows.iter().enumerate() {
+        let selected = sel == Some(ri);
+        if let Row::Header(_) = r {
+            if ri > 0 {
+                lines.push(Line::raw(""));
+            }
+        }
+        if selected {
+            sel_line = lines.len();
+        }
+        match *r {
+            Row::Header(g) => {
+                let arrow = if panel.collapsed.contains(&g) {
+                    "▸"
+                } else {
+                    "▾"
+                };
+                // The label gives way before the count does.
+                let count = panel.count(g).to_string();
+                let room = w.saturating_sub(arrow.width() + count.width() + 2);
+                let text = format!("{arrow} {} {count}", ellipsize(g.label(), room));
+                let mut st = Style::new().fg(colour(g)).add_modifier(Modifier::BOLD);
+                if selected {
+                    st = st.add_modifier(Modifier::REVERSED);
+                }
+                lines.push(Line::styled(ellipsize(&text, w), st));
+            }
+            Row::Thread(i) => {
+                let s = &panel.shown[i];
+                let stripe = Span::styled("▌", Style::new().fg(colour(s.group)));
+                let title_style = if selected {
+                    Style::new().add_modifier(Modifier::REVERSED)
+                } else {
+                    theme::normal_text()
+                };
+                lines.push(Line::from(vec![
+                    stripe.clone(),
+                    Span::styled(ellipsize(&s.thread.goal, w.saturating_sub(1)), title_style),
+                ]));
+                let (why, stale) = reason(s);
+                let when = s.claim.as_ref().map(|c| age(now, c.at)).unwrap_or_default();
+                let room = w.saturating_sub(1);
+                let why = ellipsize(&why, room.saturating_sub(when.width() + 1));
+                let gap = room.saturating_sub(why.width() + when.width());
+                let st = if stale { stale_style() } else { dim() };
+                lines.push(Line::from(vec![
+                    stripe,
+                    Span::styled(format!("{why}{}{when}", " ".repeat(gap)), st),
+                ]));
+            }
+        }
+    }
+    if panel.skipped > 0 {
+        lines.push(Line::raw(""));
+        let n = panel.skipped;
+        let text = if n == 1 {
+            "1 thread file doesn't read".to_string()
+        } else {
+            format!("{n} thread files don't read")
+        };
+        lines.push(Line::styled(ellipsize(&text, w), stale_style()));
+    }
+    (lines, sel_line)
+}
+
+/// The recall card for the panel's open thread; empty when it has none.
+fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
+    let Some(s) = panel.card_thread() else {
+        return Vec::new();
+    };
+    let label = |text: &str| Line::styled(text.to_string(), dim());
+    let plain = |text: String| Line::styled(text, theme::normal_text());
+    let mut l = vec![label("← Esc back"), Line::raw("")];
+    for x in wrap(&s.thread.id, w) {
+        l.push(Line::styled(
+            x,
+            theme::normal_text().add_modifier(Modifier::BOLD),
+        ));
+    }
+    let when = s
+        .claim
+        .as_ref()
+        .map(|c| format!(" · {}", age(now, c.at)))
+        .unwrap_or_default();
+    l.push(Line::from(vec![
+        Span::styled(
+            s.group.label().to_string(),
+            Style::new()
+                .fg(colour(s.group))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(when, dim()),
+    ]));
+    if let Some(on) = s.claim.as_ref().and_then(|c| c.waiting_on.as_deref()) {
+        for x in wrap(&format!("→ {on}"), w) {
+            l.push(plain(x));
+        }
+    }
+    for st in &s.resolved.stale {
+        for x in wrap(&format!("⚠ {}", st.why), w) {
+            l.push(Line::styled(x, stale_style()));
+        }
+    }
+    let claim = s.claim.as_ref();
+    let fields = [
+        ("Goal", Some(s.thread.goal.as_str())),
+        ("Progress", claim.and_then(|c| c.progress.as_deref())),
+        ("Next", claim.and_then(|c| c.next.as_deref())),
+        (
+            "Parked because",
+            claim.and_then(|c| c.park_reason.as_deref()),
+        ),
+    ];
+    for (name, value) in fields {
+        let Some(v) = value.filter(|v| !v.trim().is_empty() && v.trim() != "-") else {
+            continue;
+        };
+        l.push(label(name));
+        for x in wrap(v, w) {
+            l.push(plain(x));
+        }
+    }
+    if let Some(c) = claim {
+        l.push(label("Last report"));
+        let when = match age(now, c.at) {
+            a if a == "now" => "just now".to_string(),
+            a => format!("{a} ago"),
+        };
+        let text = format!("{when} by {}", c.by);
+        l.push(plain(ellipsize(&text, w)));
+    }
+    let sessions: Vec<String> = s
+        .thread
+        .evidence
+        .iter()
+        .filter_map(|a| match &a.evidence {
+            Evidence::Session(r) => Some(r.to_string()),
+            _ => None,
+        })
+        .collect();
+    if !sessions.is_empty() {
+        l.push(label("Sessions"));
+        for x in sessions {
+            l.push(plain(ellipsize(&x, w)));
+        }
+    }
+    let hints = hints();
+    if !hints.is_empty() {
+        l.push(Line::raw(""));
+        for x in wrap(&hints.join(" · "), w) {
+            l.push(label(&x));
+        }
+    }
+    l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> Time {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap()
+    }
+
+    #[test]
+    fn ages_read_in_the_largest_whole_unit() {
+        let now = t("2026-01-15T09:00:00+00:00");
+        for (then, want) in [
+            ("2026-01-15T08:59:30+00:00", "now"),
+            ("2026-01-15T08:55:00+00:00", "5m"),
+            ("2026-01-15T07:00:00+00:00", "2h"),
+            ("2026-01-12T09:00:00+00:00", "3d"),
+            ("2025-12-25T09:00:00+00:00", "3w"),
+            ("2026-01-15T10:00:00+00:00", "now"),
+        ] {
+            assert_eq!(age(now, t(then)), want, "{then}");
+        }
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_by_display_width() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("日本語 ok", 6), ["日本語", "ok"]);
+        assert_eq!(wrap("abcdefghij", 4), ["abc…"]);
+    }
+}

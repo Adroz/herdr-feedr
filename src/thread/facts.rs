@@ -43,6 +43,10 @@ pub struct SourceStatus {
     /// Why the newest pull failed; `None` when it worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why the source can't pull at all (no token), so its evidence is
+    /// unverified; `None` when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
 }
 
 /// What one source knows about one piece of evidence.
@@ -106,6 +110,11 @@ pub enum Fact {
     Merge { conflicted: bool },
     /// The PR's head commit.
     Head { sha: String },
+    /// A ticket-board card's section, and whether it counts as finished.
+    Section { name: String, done: bool },
+    /// The newest comment on a card that is for me: by someone else, after
+    /// my newest story on the card.
+    CommentForMe { by: String, at: Time },
     #[serde(other)]
     Unknown,
 }
@@ -159,6 +168,7 @@ impl FactsCache {
             SourceStatus {
                 fetched_at: Some(at),
                 error: None,
+                unverified: None,
             },
         );
     }
@@ -178,8 +188,29 @@ impl FactsCache {
             .or_insert(SourceStatus {
                 fetched_at: None,
                 error: None,
+                unverified: None,
             });
         s.error = Some(why);
+    }
+
+    /// Record that `source` can't pull (`why`: no token): its entries go,
+    /// and its evidence reads as unverified. This is not a failure.
+    pub fn source_unverified(&mut self, source: &str, why: String) {
+        self.entries.retain(|_, e| e.source != source);
+        self.sources.insert(
+            source.to_string(),
+            SourceStatus {
+                fetched_at: None,
+                error: None,
+                unverified: Some(why),
+            },
+        );
+    }
+
+    /// Why nothing checks `ev`: its source can't pull. `None` when it can,
+    /// or before it has tried.
+    pub fn unverified(&self, ev: &Evidence) -> Option<&str> {
+        self.sources.get(source_of(ev)?)?.unverified.as_deref()
     }
 
     pub fn get(&self, ev: &Evidence) -> Option<&FactEntry> {
@@ -207,6 +238,16 @@ impl FactEntry {
     }
 }
 
+/// The source that pulls facts on `ev`; a session has none.
+fn source_of(ev: &Evidence) -> Option<&'static str> {
+    match ev {
+        Evidence::Pr { .. } => Some("github"),
+        Evidence::Ticket { .. } => Some("tickets"),
+        Evidence::Deploy { .. } => Some("ci"),
+        Evidence::Session(_) => None,
+    }
+}
+
 /// Evidence that facts can check: anything but a session. A thread with
 /// none is unverified.
 pub fn checkable(t: &Thread) -> impl Iterator<Item = &Evidence> {
@@ -223,7 +264,11 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
     for ev in checkable(t) {
         let name = short(ev);
         let Some(entry) = cache.get(ev) else {
-            out.push((Mark::Neutral, format!("{name} not pulled")));
+            let line = match cache.unverified(ev) {
+                Some(why) => format!("{name} unverified: {why}"),
+                None => format!("{name} not pulled"),
+            };
+            out.push((Mark::Neutral, line));
             continue;
         };
         for f in &entry.facts {
@@ -271,6 +316,14 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
                         (Mark::Good, "no conflicts".into())
                     }
                 }
+                Fact::Section {
+                    name: section,
+                    done,
+                } => {
+                    let mark = if *done { Mark::Good } else { Mark::Neutral };
+                    (mark, format!("{name} in {section}"))
+                }
+                Fact::CommentForMe { by, .. } => (Mark::Bad, format!("{name} comment from {by}")),
                 Fact::Head { .. } | Fact::Unknown => continue,
             };
             out.push(line);

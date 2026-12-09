@@ -4,6 +4,7 @@
 //! loop, and the one-instance lock.
 
 pub mod github;
+pub mod tickets;
 
 use super::facts::FactsCache;
 use super::store::Store;
@@ -114,6 +115,7 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
     };
     loop {
         let pulled = pull_github(store, clock::now()?);
+        tickets::pull_or_warn(store, clock::now()?);
         if once {
             return pulled.map(|_| ());
         }

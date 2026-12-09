@@ -115,6 +115,20 @@ search = "org:your-org"            # added to "is:pr is:open author:@me"
 "your conflict label" = "conflicted"
 ```
 
+### Ticket-board facts
+
+The puller also reads each ticket-board card a thread holds (`ticket:<id>` evidence) through the board's REST API, with a personal token from the macOS keychain. A card's section is its state (a done section counts as finished), and a new comment by someone else after your last story on the card puts the thread in Needs you. Without the config or a token, ticket evidence shows as unverified and nothing fails. Store the token with `security add-generic-password -a "$USER" -s <service> -w`, then add:
+
+```toml
+[threads.tickets]
+api = "https://board.example.com/api/1.0"
+project = "<board id>"             # the board whose section counts
+done_sections = ["Done"]           # section names or ids
+me = "<your user id>"              # comments by anyone else are for you
+token_service = "<service>"        # keychain service holding the token
+# token_account = "<account>"      # default: $USER
+```
+
 ## Teach your agent
 
 The feed is only half the point: agents work items off it. herdr-feedr ships a skill at

@@ -182,11 +182,11 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 - `feedr thread set <id> goal|tags|scratch-dir <value>…` sets a field. `tags` takes any number of values (none clears them). `priority` takes one slug (none clears it; §10.11).
 - `feedr thread park <id> --reason <why>` appends a `parked` report with the reason.
 - `feedr thread show <id> [--json]` prints the thread and its whole log.
-- `feedr thread list [--json] [--state S]… [--tag T]… [--priority P]` prints threads, newest activity first: by default every live thread except done ones; `--state` picks states, each `--tag` must match, and `--priority` keeps threads linked to that slug.
+- `feedr thread list [--json] [--state S]… [--tag T]… [--priority P] [--done-since D] [--archived]` prints threads, newest activity first: by default every live thread except done ones; `--state` picks states, each `--tag` must match, and `--priority` keeps threads linked to that slug. `--done-since` and `--archived` are §10.12.
 
-**JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
+**JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `archived` (§10.12), `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
 
-`attach`, `dismiss` and `list --unclaimed` are §10.6. The other v1 verbs (`archive`, `watch`) and the `list --done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
+`attach`, `dismiss` and `list --unclaimed` are §10.6. `archive` and the `list --done-since` and `--archived` filters are §10.12. The other v1 verb, `watch`, is declared but hidden, and fails with "not built yet" until its subsection lands. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
 
 ### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
 
@@ -208,7 +208,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **GitHub source.** One GraphQL search, `is:pr is:open author:@me` plus `[threads.github] search` from `config.toml` (for example `"org:acme"`), run as `gh api graphql` (`FEEDR_GH_BIN` overrides `gh`). For each PR it records its state and draft flag, the CI rollup of its head commit (`SUCCESS` green, `FAILURE`/`ERROR` red, `PENDING`/`EXPECTED` pending), the review decision and requested reviewers, whether it conflicts (`mergeable` `CONFLICTING` or `mergeStateStatus` `DIRTY`; `MERGEABLE` means not; `UNKNOWN` records nothing), its head SHA and head branch, its URL, title and last update. Some repos leave the review decision or merge state empty; for them, `[threads.github.labels]` maps a label (matched ignoring case) to a fact: `"<label>" = "ci-red" | "changes-requested" | "conflicted"`. A mapped label wins over what GitHub says. Every PR the search finds is cached, owned by a thread or not.
 
-**Puller.** `feedr thread puller` (hidden) pulls GitHub every 2 minutes, for ever. It holds `<threads dir>/puller.lock` while it runs; a second puller exits 0 at once, silently. `--once` pulls once and exits, failing if the pull fails. The plugin's `[[startup]]` hook starts it detached in the background before it revives the sidebars. It never calls herdr.
+**Puller.** `feedr thread puller` (hidden) pulls GitHub every 2 minutes, for ever. Before each pull it archives done and parked threads that finished more than 14 days ago (§10.12). It holds `<threads dir>/puller.lock` while it runs; a second puller exits 0 at once, silently. `--once` pulls once and exits, failing if the pull fails. The plugin's `[[startup]]` hook starts it detached in the background before it revives the sidebars. It never calls herdr.
 
 **Re-pull.** `feedr thread pull <id>` looks up the thread's PRs by number now and replaces only their entries, so it also records a PR that is merged or closed. It prints `<id>: pulled N PR(s)`, or `<id>: no PRs to pull` without calling `gh`. In the threads pane, `r` runs it in the background for the thread under the cursor (or on the card); the pane reloads when the cache changes. `o` opens the thread's newest attached PR in the browser (`open` on macOS, `xdg-open` elsewhere): the cached URL, else the GitHub URL its evidence spells. On a group header, or a thread without a PR, `o` does nothing.
 
@@ -320,7 +320,17 @@ _Not built yet._
 
 ### 10.12 Archive and report queries ([#75](https://github.com/Adroz/herdr-feedr/issues/75))
 
-_Not built yet._
+**Finished.** A done or parked thread finished at the time of its final report (the `done` or `park` report).
+
+**Archive.** `feedr thread archive --done-before <YYYY-MM-DD>` moves every live done or parked thread that finished before that date (the date in the report's own offset) into `<threads dir>/archive/`, under the store lock, and prints each id it moved. The **backstop**: each turn of the puller loop (and `puller --once`) archives done and parked threads that finished more than 14 days before now, before it pulls, so it runs even when the pull fails; a failure to archive is warned about, not fatal. Threads in other states are never archived.
+
+**Archived threads.** `show` reads them, with an `archived` line (`"archived": true` in JSON; `false` for a live thread). They take no writes, so no second copy lands in the live dir: `note`, `set` and `attach` fail with `thread <id> is archived; …`, and the verbs that already refuse a final thread (`report`, `park`, `gate`, `confirm`, `done`) fail as before. They keep ownership of their evidence (§10.6), so it never shows as unclaimed and can't be attached to another thread. They are not pulled: `thread pull <id>` refuses one, and the pane and the ticket-board source read live threads only. Ids stay unique across the live and archive dirs (§10.1).
+
+**Report queries.** For the weekly report:
+
+- `list --done-since <YYYY-MM-DD>` lists threads whose claimed state is done and that finished on or after that date, from the live and archive dirs both.
+- `list --archived` lists archived threads only, in any state (done and parked); `--state` narrows them.
+- With `--json`, each element carries `archived` and the whole `log`. In text, an archived thread's line ends `  (archived)`. `--tag` and `--priority` apply as usual.
 
 ### 10.13 Stacked placement ([#76](https://github.com/Adroz/herdr-feedr/issues/76))
 

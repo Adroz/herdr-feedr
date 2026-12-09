@@ -23,6 +23,10 @@ pub const GH_ENV: &str = "FEEDR_GH_BIN";
 /// inside GitHub's search and GraphQL limits.
 pub const GITHUB_EVERY: Duration = Duration::from_secs(120);
 
+/// Done and parked threads older than this move to the archive on each turn
+/// of the loop, even when no weekly report runs `thread archive`.
+pub const ARCHIVE_AFTER: chrono::TimeDelta = chrono::TimeDelta::days(14);
+
 /// Run `gh api graphql` with `query` and `vars`, and return its JSON. A
 /// response with GraphQL errors is returned as is (`gh` exits non-zero
 /// for those), so the source can say what failed.
@@ -83,6 +87,9 @@ pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
 /// PRs by number and replace only their entries. Returns how many PRs
 /// GitHub answered for.
 pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
+    if store.is_archived(id) {
+        bail!("thread {id} is archived; archived threads are not pulled");
+    }
     let t = store.load(id)?;
     let prs: Vec<(&str, u64)> = t
         .evidence
@@ -103,6 +110,18 @@ pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
     Ok(n)
 }
 
+/// The backstop: archive done and parked threads that finished more than
+/// [`ARCHIVE_AFTER`] before `now`. A failure is warned about, not fatal.
+fn archive_old_or_warn(store: &Store, now: Time) {
+    let cutoff = now - ARCHIVE_AFTER;
+    let moved = store
+        .lock()
+        .and_then(|lock| store.archive_finished(&lock, |at| at < cutoff));
+    if let Err(e) = moved {
+        eprintln!("feedr: puller: archive: {e:#}");
+    }
+}
+
 /// `feedr thread puller`: pull every source on its schedule, for ever
 /// (or once with `once`, failing if the pull fails). Only one runs at a time: a second exits at once,
 /// quietly, so the startup hook can start one on every herdr start.
@@ -114,6 +133,7 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     loop {
+        archive_old_or_warn(store, clock::now()?);
         let pulled = pull_github(store, clock::now()?);
         tickets::pull_or_warn(store, clock::now()?);
         if once {

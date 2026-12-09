@@ -2,6 +2,7 @@
 //! feature fills in its own arm; verbs not built yet are hidden from help
 //! and fail with "not built yet".
 
+use super::facts::{self, FactsCache};
 use super::resolve::{self, Context};
 use super::store::Store;
 use super::{clock, Author, ClaimedState, Entry, Evidence, GateCheck, GateOutcome, Thread, Time};
@@ -139,9 +140,15 @@ pub enum ThreadCmd {
         #[arg(long)]
         done_before: String,
     },
-    /// Re-pull one thread's facts now
-    #[command(hide = true)]
+    /// Re-pull one thread's facts from GitHub now
     Pull { id: String },
+    /// Run the facts puller loop (started by herdr's startup hook)
+    #[command(hide = true)]
+    Puller {
+        /// Pull once and exit
+        #[arg(long)]
+        once: bool,
+    },
     /// Go to the thread's agent session
     #[command(hide = true)]
     Goto { id: String },
@@ -327,7 +334,11 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         }
         ThreadCmd::Show { id, json } => {
             let t = store.load(&id)?;
-            let ctx = Context { now: clock::now()? };
+            let facts = load_facts(&store);
+            let ctx = Context {
+                now: clock::now()?,
+                facts: &facts,
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&to_json(&t, &ctx))?);
             } else {
@@ -348,7 +359,11 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             if done_since.is_some() || archived {
                 return not_built("list --done-since/--archived", "10.12");
             }
-            let ctx = Context { now: clock::now()? };
+            let facts = load_facts(&store);
+            let ctx = Context {
+                now: clock::now()?,
+                facts: &facts,
+            };
             let mut rows: Vec<(Thread, resolve::Resolved)> = store
                 .list_live()?
                 .into_iter()
@@ -383,7 +398,15 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             return not_built("gate/confirm/done", "10.9")
         }
         ThreadCmd::Archive { .. } => return not_built("archive", "10.12"),
-        ThreadCmd::Pull { .. } => return not_built("pull", "10.3"),
+        ThreadCmd::Pull { id } => {
+            let n = super::puller::pull_thread(&store, &id, clock::now()?)?;
+            match n {
+                0 => println!("{id}: no PRs to pull"),
+                1 => println!("{id}: pulled 1 PR"),
+                n => println!("{id}: pulled {n} PRs"),
+            }
+        }
+        ThreadCmd::Puller { once } => super::puller::run(&store, once)?,
         ThreadCmd::Goto { .. } => return not_built("goto", "10.4"),
         ThreadCmd::Watch => return not_built("watch", "10.10"),
         ThreadCmd::Hook { hook } => match hook {
@@ -392,6 +415,15 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// The facts cache; one that doesn't read is warned about and treated as
+/// empty, so a bad cache never hides the threads.
+fn load_facts(store: &Store) -> FactsCache {
+    FactsCache::load(store.dir()).unwrap_or_else(|e| {
+        eprintln!("feedr: warning: {e:#}");
+        FactsCache::default()
+    })
 }
 
 /// Who is writing. With `required`, an unresolved identity is an error, as
@@ -506,6 +538,8 @@ fn to_json(t: &Thread, ctx: &Context) -> Value {
         "park_reason": c.as_ref().and_then(|c| c.park_reason.clone()),
         "reasons": r.reasons,
         "stale": r.stale,
+        "unverified": r.unverified,
+        "facts": facts_json(t, ctx.facts),
         "evidence": t.evidence,
         "tags": t.tags,
         "priority": t.priority,
@@ -515,6 +549,17 @@ fn to_json(t: &Thread, ctx: &Context) -> Value {
     })
 }
 
+/// The cache entries for a thread's evidence, keyed by evidence.
+fn facts_json(t: &Thread, cache: &FactsCache) -> Value {
+    let map: serde_json::Map<String, Value> = facts::checkable(t)
+        .filter_map(|ev| {
+            let e = cache.get(ev)?;
+            Some((ev.to_string(), serde_json::to_value(e).ok()?))
+        })
+        .collect();
+    Value::Object(map)
+}
+
 fn show_text(t: &Thread, ctx: &Context) -> String {
     use std::fmt::Write as _;
     let r = resolve::resolve(t, ctx);
@@ -522,6 +567,21 @@ fn show_text(t: &Thread, ctx: &Context) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{} — {}", t.id, t.goal);
     let _ = writeln!(out, "state: {}", r.state);
+    if !r.reasons.is_empty() {
+        let rs: Vec<String> = r
+            .reasons
+            .iter()
+            .map(|x| serde_json::to_value(x).unwrap_or_default())
+            .map(|v| v.as_str().unwrap_or_default().to_string())
+            .collect();
+        let _ = writeln!(out, "forced by: {}", rs.join(", "));
+    }
+    for st in &r.stale {
+        let _ = writeln!(out, "stale: {}", st.why);
+    }
+    if r.unverified {
+        let _ = writeln!(out, "unverified: no evidence to check");
+    }
     if let Some(c) = &c {
         for (label, v) in [
             ("waiting on", &c.waiting_on),
@@ -544,6 +604,13 @@ fn show_text(t: &Thread, ctx: &Context) -> String {
     if !t.evidence.is_empty() {
         let evs: Vec<String> = t.evidence.iter().map(|a| a.evidence.to_string()).collect();
         let _ = writeln!(out, "evidence: {}", evs.join(", "));
+    }
+    let fl = facts::lines(t, ctx.facts);
+    if !fl.is_empty() {
+        let _ = writeln!(out, "facts:");
+        for (mark, text) in fl {
+            let _ = writeln!(out, "  {} {text}", mark.glyph());
+        }
     }
     let _ = writeln!(out, "\nlog:");
     for e in &t.log {

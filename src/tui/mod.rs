@@ -63,7 +63,6 @@ pub enum AppEvent {
     /// reloads at most once per loop step.
     ThreadsChanged,
     /// The facts cache changed (SPEC §10.3). Handled as `ThreadsChanged`.
-    #[allow(dead_code)] // first sent by the facts watcher (SPEC §10.3)
     FactsChanged,
 }
 

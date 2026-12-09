@@ -7,18 +7,24 @@
 //! change the state. Each later feature adds its rule fn and one line in
 //! [`RULES`], and its fields to [`Context`].
 
-use super::{ClaimedState, Thread, Time};
+use super::facts::{self, CiStatus, Fact, FactsCache, PrState, ReviewDecision};
+use super::{ClaimedState, Entry, Evidence, LogEntry, Thread, Time};
 use serde::Serialize;
 
-/// What the resolver knows besides the thread. Facts and live sessions
-/// join this as their features land.
-pub struct Context {
-    #[allow(dead_code)] // read by the stale rules (SPEC §10.3-4)
+/// What the resolver knows besides the thread. Live sessions join this as
+/// their feature lands.
+pub struct Context<'a> {
     pub now: Time,
+    /// The puller's facts cache (SPEC §10.3).
+    pub facts: &'a FactsCache,
 }
 
+/// How long a waiting-on-others thread may go without change before it is
+/// stale (rule 3), in working days.
+pub const QUIET_WORKING_DAYS: i64 = 3;
+
 /// Why a state was forced to waiting on me (SPEC §10.3).
-#[allow(dead_code)] // each variant lands with its rule
+#[allow(dead_code)] // TicketComment and the gate reasons land with their rules
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
@@ -31,7 +37,7 @@ pub enum Reason {
 }
 
 /// The five stale rules, numbered as in the spec (SPEC §10.3).
-#[allow(dead_code)] // each variant lands with its rule
+#[allow(dead_code)] // NoLiveSession and GateOutdated land with their rules
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StaleRule {
@@ -60,6 +66,9 @@ pub struct Resolved {
     pub state: ClaimedState,
     pub reasons: Vec<Reason>,
     pub stale: Vec<Stale>,
+    /// The thread has no evidence facts can check (no PR, ticket or
+    /// deploy), so nothing checks its report.
+    pub unverified: bool,
 }
 
 enum Flow {
@@ -70,7 +79,13 @@ enum Flow {
 type Rule = fn(&Thread, &Context, &mut Resolved) -> Flow;
 
 /// The rules, in the spec's order.
-const RULES: &[Rule] = &[final_states];
+const RULES: &[Rule] = &[
+    final_states,
+    forced_by_facts,
+    ready_but_unfinished,
+    others_quiet,
+    unknown_pr,
+];
 
 pub fn resolve(thread: &Thread, ctx: &Context) -> Resolved {
     // Rule 3: without anything stronger, the newest report's claim stands.
@@ -82,6 +97,7 @@ pub fn resolve(thread: &Thread, ctx: &Context) -> Resolved {
         state: claimed,
         reasons: Vec::new(),
         stale: Vec::new(),
+        unverified: false,
     };
     for rule in RULES {
         if let Flow::Stop = rule(thread, ctx, &mut out) {
@@ -97,5 +113,244 @@ fn final_states(_: &Thread, _: &Context, out: &mut Resolved) -> Flow {
         Flow::Stop
     } else {
         Flow::Continue
+    }
+}
+
+/// Rule 2: facts that need me force waiting on me, whatever the report
+/// says. Only facts on open PRs count. Also marks a thread with nothing to
+/// check as unverified.
+fn forced_by_facts(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
+    out.unverified = facts::checkable(t).next().is_none();
+    for ev in facts::checkable(t) {
+        let Some(entry) = ctx.facts.get(ev) else {
+            continue;
+        };
+        if matches!(entry.pr_state(), Some(PrState::Merged | PrState::Closed)) {
+            continue;
+        }
+        for f in &entry.facts {
+            let reason = match f {
+                Fact::Ci {
+                    status: CiStatus::Red,
+                } => Reason::CiRed,
+                Fact::Review {
+                    decision: Some(ReviewDecision::ChangesRequested),
+                    ..
+                } => Reason::ChangesRequested,
+                Fact::Merge { conflicted: true } => Reason::Conflicted,
+                _ => continue,
+            };
+            if !out.reasons.contains(&reason) {
+                out.reasons.push(reason);
+            }
+        }
+    }
+    if !out.reasons.is_empty() {
+        // Show them in a fixed order, whatever order the evidence is in.
+        out.reasons.sort_by_key(|r| *r as u8);
+        out.state = ClaimedState::WaitingOnMe;
+    }
+    Flow::Continue
+}
+
+fn claimed(t: &Thread) -> Option<ClaimedState> {
+    t.claim().map(|c| c.state)
+}
+
+/// Stale rule 2: the report says ready to close, but a PR is still open.
+fn ready_but_unfinished(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
+    if claimed(t) != Some(ClaimedState::ReadyToClose) {
+        return Flow::Continue;
+    }
+    let open: Vec<String> = facts::checkable(t)
+        .filter(|ev| {
+            ctx.facts
+                .get(ev)
+                .is_some_and(|e| e.pr_state() == Some(PrState::Open))
+        })
+        .map(|ev| match ev {
+            Evidence::Pr { number, .. } => format!("#{number}"),
+            other => other.to_string(),
+        })
+        .collect();
+    if !open.is_empty() {
+        let why = match open.as_slice() {
+            [one] => format!("says ready, PR {one} still open"),
+            many => format!("says ready, {} PRs still open", many.len()),
+        };
+        out.stale.push(Stale {
+            rule: StaleRule::ReadyButUnfinished,
+            why,
+        });
+    }
+    Flow::Continue
+}
+
+/// Stale rule 3: the report says waiting on others, and nothing has
+/// changed (no log entry, no evidence activity) for 3 working days.
+fn others_quiet(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
+    if claimed(t) != Some(ClaimedState::WaitingOnOthers) {
+        return Flow::Continue;
+    }
+    let log = t.entries().map(|s| s.at);
+    let attached = t.evidence.iter().map(|a| a.attached_at);
+    let activity = facts::checkable(t).filter_map(|ev| ctx.facts.get(ev)?.updated_at);
+    let Some(last) = log.chain(attached).chain(activity).max() else {
+        return Flow::Continue;
+    };
+    let days = working_days_between(last, ctx.now);
+    if days >= QUIET_WORKING_DAYS {
+        out.stale.push(Stale {
+            rule: StaleRule::OthersQuiet,
+            why: format!("no change for {days} working days"),
+        });
+    }
+    Flow::Continue
+}
+
+/// Whole working days (Monday to Friday, 24 h each) from `from` to `to`,
+/// counted in `to`'s offset.
+pub fn working_days_between(from: Time, to: Time) -> i64 {
+    use chrono::{Datelike, Weekday};
+    if to <= from {
+        return 0;
+    }
+    let from = from.with_timezone(to.offset());
+    let mut secs = 0i64;
+    let mut cur = from;
+    while cur < to {
+        let next_midnight = (cur.date_naive() + chrono::Duration::days(1))
+            .and_hms_opt(0, 0, 0)
+            .and_then(|d| d.and_local_timezone(*to.offset()).single())
+            .unwrap_or(to);
+        let end = next_midnight.min(to);
+        if !matches!(cur.weekday(), Weekday::Sat | Weekday::Sun) {
+            secs += (end - cur).num_seconds();
+        }
+        cur = end;
+    }
+    secs / 86_400
+}
+
+/// Stale rule 4: the newest report names a PR the evidence doesn't hold.
+fn unknown_pr(t: &Thread, _: &Context, out: &mut Resolved) -> Flow {
+    let Some(text) = newest_report_text(t) else {
+        return Flow::Continue;
+    };
+    let held: Vec<(&str, u64)> = t
+        .evidence
+        .iter()
+        .filter_map(|a| match &a.evidence {
+            Evidence::Pr { repo, number } => Some((repo.as_str(), *number)),
+            _ => None,
+        })
+        .collect();
+    for (repo, n) in pr_mentions(&text) {
+        let ok = held
+            .iter()
+            .any(|(r, m)| *m == n && repo.as_deref().is_none_or(|x| x.eq_ignore_ascii_case(r)));
+        if !ok {
+            out.stale.push(Stale {
+                rule: StaleRule::UnknownPr,
+                why: format!("names PR #{n}, not in evidence"),
+            });
+            break;
+        }
+    }
+    Flow::Continue
+}
+
+/// The narrative of the newest report: who it waits on, progress, next.
+fn newest_report_text(t: &Thread) -> Option<String> {
+    t.log
+        .iter()
+        .rev()
+        .filter_map(LogEntry::known)
+        .find_map(|s| match &s.entry {
+            Entry::Report {
+                waiting_on,
+                progress,
+                next,
+                ..
+            } => {
+                let parts: Vec<&str> = [waiting_on, progress, next]
+                    .into_iter()
+                    .filter_map(|x| x.as_deref())
+                    .collect();
+                Some(parts.join(" "))
+            }
+            _ => None,
+        })
+}
+
+/// The PRs a text names: GitHub PR URLs, `owner/repo#N`, and `PR #N` /
+/// `PR#N` (any case). A bare `#N` is not a PR: it could be anything.
+pub fn pr_mentions(text: &str) -> Vec<(Option<String>, u64)> {
+    let mut out = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')')) {
+        let word = word.trim_end_matches(['.', ':', '!', '?']);
+        if word.starts_with("https://github.com/") {
+            if let Ok(Evidence::Pr { repo, number }) = word.parse() {
+                out.push((Some(repo), number));
+            }
+        } else if let Some((repo, n)) = word.split_once('#') {
+            let Ok(n) = n.parse::<u64>() else { continue };
+            if repo.eq_ignore_ascii_case("pr") {
+                out.push((None, n));
+            } else if repo.split('/').count() == 2 && !repo.starts_with('/') && !repo.ends_with('/')
+            {
+                out.push((Some(repo.to_string()), n));
+            }
+        }
+    }
+    // `PR #12`: the number is its own word after "PR".
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for pair in words.windows(2) {
+        if pair[0].eq_ignore_ascii_case("pr") {
+            let n = pair[1].trim_start_matches('#');
+            if pair[1].starts_with('#') {
+                if let Ok(n) = n.trim_end_matches(['.', ',', ':', ';', ')']).parse() {
+                    out.push((None, n));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(s: &str) -> Time {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap()
+    }
+
+    #[test]
+    fn working_days_skip_the_weekend() {
+        // 2026-12-07 is a Monday.
+        let mon = t("2026-12-07T10:00:00+11:00");
+        assert_eq!(working_days_between(mon, t("2026-12-10T09:59:00+11:00")), 2);
+        assert_eq!(working_days_between(mon, t("2026-12-10T10:00:00+11:00")), 3);
+        let fri = t("2026-12-11T10:00:00+11:00");
+        assert_eq!(working_days_between(fri, t("2026-12-15T10:00:00+11:00")), 2);
+        assert_eq!(working_days_between(fri, t("2026-12-16T10:00:00+11:00")), 3);
+        assert_eq!(working_days_between(fri, mon), 0);
+    }
+
+    #[test]
+    fn pr_mentions_find_urls_repo_refs_and_pr_numbers_only() {
+        let m = pr_mentions(
+            "see https://github.com/acme/widgets/pull/12, acme/gears#3 and PR #4; PR#5. item #6",
+        );
+        assert_eq!(
+            m,
+            [
+                (Some("acme/widgets".into()), 12),
+                (Some("acme/gears".into()), 3),
+                (None, 5),
+                (None, 4),
+            ]
+        );
     }
 }

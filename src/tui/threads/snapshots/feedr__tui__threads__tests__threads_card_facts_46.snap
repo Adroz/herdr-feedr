@@ -1,0 +1,21 @@
+---
+source: src/tui/threads/tests.rs
+assertion_line: 426
+expression: "d.screen().join(\"\\n\")"
+---
+← Esc back
+
+bump-parser
+Needs you · 1h
+→ reviewer
+Goal
+Bump the parser dependency
+Last report
+1h ago by claude:0198f3ab
+Facts · 3m old
+· PR #18 open
+✗ CI red
+· review asked of @octo-reviewer
+✗ conflicted
+
+r re-pull · o open PR

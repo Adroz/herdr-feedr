@@ -8,7 +8,9 @@
 
 pub mod cli;
 pub mod clock;
+pub mod facts;
 pub mod hooks;
+pub mod puller;
 pub mod resolve;
 pub mod store;
 

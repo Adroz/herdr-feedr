@@ -230,18 +230,19 @@ fn keys_not_built_yet_do_nothing_and_have_no_hint() {
     let mut d = Driver::threads(&board(), 46, 24);
     down(&mut d, 1);
     let list = d.screen();
-    for c in ['g', 'r', 'o', 'a', 'd', 'p', 's', 'R'] {
+    for c in ['g', 'a', 'd', 'p', 's', 'R'] {
         d.key(KeyCode::Char(c), KeyModifiers::NONE);
         assert_eq!(d.screen(), list, "{c} on the list");
     }
     enter(&mut d);
     let card = d.screen();
-    for c in ['g', 'r', 'o', 'a', 'd', 'p', 's', 'R'] {
+    for c in ['g', 'a', 'd', 'p', 's', 'R'] {
         d.key(KeyCode::Char(c), KeyModifiers::NONE);
         assert_eq!(d.screen(), card, "{c} on the card");
     }
     assert!(d.herdr_calls().is_empty(), "{:?}", d.herdr_calls());
-    for hint in ["go to session", "re-pull", "open PR", "attach", "dismiss"] {
+    assert!(d.thread_runs().is_empty(), "{:?}", d.thread_runs());
+    for hint in ["go to session", "attach", "dismiss"] {
         assert!(!card.iter().any(|l| l.contains(hint)), "{hint} hinted");
     }
     assert!(!d.exit_requested());
@@ -325,4 +326,226 @@ fn a_report_made_this_minute_reads_just_now_on_the_card() {
         "{:#?}",
         d.screen()
     );
+}
+
+// --- Facts (SPEC §10.3) ----------------------------------------------------
+
+use crate::thread::facts::{CiStatus, Fact, FactEntry, FactsCache, PrState, ReviewDecision};
+
+/// A cache holding `facts` for `ev`, pulled `mins` ago.
+fn facts(entries: &[(&str, Vec<Fact>)], mins: i64) -> FactsCache {
+    let mut c = FactsCache::default();
+    let list = entries
+        .iter()
+        .map(|(ev, facts)| {
+            let ev: Evidence = ev.parse().unwrap();
+            let url = match &ev {
+                Evidence::Pr { repo, number } => {
+                    Some(format!("https://github.com/{repo}/pull/{number}"))
+                }
+                _ => None,
+            };
+            (
+                ev,
+                FactEntry {
+                    source: "github".into(),
+                    fetched_at: ago(mins),
+                    url,
+                    title: None,
+                    updated_at: None,
+                    facts: facts.clone(),
+                },
+            )
+        })
+        .collect();
+    c.replace_source("github", list, ago(mins));
+    c
+}
+
+fn open_pr(draft: bool) -> Fact {
+    Fact::Pr {
+        state: PrState::Open,
+        draft,
+    }
+}
+
+/// "Bump the parser dependency" says waiting on others, with PR #18.
+fn bump_with_pr() -> Thread {
+    let mut t = thread(
+        "bump-parser",
+        "Bump the parser dependency",
+        ClaimedState::WaitingOnOthers,
+        90,
+    );
+    waiting_on(&mut t, "reviewer");
+    t.attach("pr:acme/widgets#18".parse().unwrap(), ago(90), &agent());
+    t
+}
+
+fn red_and_conflicted() -> FactsCache {
+    facts(
+        &[(
+            "pr:acme/widgets#18",
+            vec![
+                open_pr(false),
+                Fact::Ci {
+                    status: CiStatus::Red,
+                },
+                Fact::Review {
+                    decision: None,
+                    requested: vec!["@octo-reviewer".into()],
+                },
+                Fact::Merge { conflicted: true },
+            ],
+        )],
+        3,
+    )
+}
+
+#[test]
+fn facts_that_need_me_force_the_thread_into_needs_you_with_the_reason() {
+    let mut d = Driver::threads(&[bump_with_pr()], 46, 12);
+    assert!(d.screen().contains(&"▾ Waiting on others 1".to_string()));
+    d.write_facts(&red_and_conflicted());
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    assert_eq!(screen[0], "1 need you · 0 working · facts 3m");
+    assert_eq!(screen[2], "▾ Needs you 1");
+    assert_eq!(screen[3], "▌Bump the parser dependency");
+    assert_eq!(screen[4], "▌CI red · conflicted                        1h");
+    assert_eq!(d.cell_fg(0, 3), crate::tui::theme::RED);
+}
+
+#[test]
+fn the_card_lists_facts_one_per_line_with_their_age() {
+    let mut d = Driver::threads(&[bump_with_pr()], 46, 30);
+    d.write_facts(&red_and_conflicted());
+    d.push(AppEvent::FactsChanged);
+    down(&mut d, 1);
+    enter(&mut d);
+    insta::assert_snapshot!("threads_card_facts_46", d.screen().join("\n"));
+    let screen = d.screen();
+    let at = screen.iter().position(|l| l == "Facts · 3m old").unwrap();
+    assert_eq!(
+        screen[at + 1..at + 5],
+        [
+            "· PR #18 open",
+            "✗ CI red",
+            "· review asked of @octo-reviewer",
+            "✗ conflicted",
+        ]
+    );
+    assert_eq!(d.cell_fg(0, at as u16 + 2), crate::tui::theme::RED);
+}
+
+#[test]
+fn a_thread_the_facts_cannot_check_reads_unverified_once_there_are_facts() {
+    let docs = thread(
+        "docs-install-guide",
+        "Docs: install guide",
+        ClaimedState::WaitingOnOthers,
+        120,
+    );
+    let mut d = Driver::threads(&[docs, bump_with_pr()], 46, 30);
+    let before = d.screen();
+    assert!(
+        !before.iter().any(|l| l.contains("unverified")),
+        "no facts yet"
+    );
+    d.write_facts(&facts(&[("pr:acme/widgets#18", vec![open_pr(false)])], 1));
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    let at = screen
+        .iter()
+        .position(|l| l == "▌Docs: install guide")
+        .unwrap();
+    assert_eq!(
+        screen[at + 1],
+        "▌unverified · waiting                       2h"
+    );
+    let bump = screen.iter().position(|l| l.starts_with("▌Bump")).unwrap();
+    assert_eq!(
+        screen[bump + 1],
+        "▌reviewer                                   1h"
+    );
+
+    // The card says so under Facts.
+    down(&mut d, 2);
+    enter(&mut d);
+    let card = d.screen();
+    assert!(
+        card.contains(&"docs-install-guide".to_string()),
+        "{card:#?}"
+    );
+    let f = card.iter().position(|l| l == "Facts").unwrap();
+    assert_eq!(card[f + 1], "· unverified: no evidence");
+}
+
+#[test]
+fn a_stale_report_turns_the_reason_yellow_and_keeps_the_state() {
+    let mut t = thread(
+        "add-retry",
+        "Add retry to the upload client",
+        ClaimedState::ReadyToClose,
+        30,
+    );
+    t.attach("pr:acme/widgets#12".parse().unwrap(), ago(30), &agent());
+    let mut d = Driver::threads(&[t], 46, 12);
+    d.write_facts(&facts(
+        &[(
+            "pr:acme/widgets#12",
+            vec![
+                open_pr(false),
+                Fact::Review {
+                    decision: Some(ReviewDecision::Approved),
+                    requested: vec![],
+                },
+            ],
+        )],
+        1,
+    ));
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    assert_eq!(screen[2], "▾ Ready to close 1");
+    assert_eq!(screen[4], "▌says ready, PR #12 still open             30m");
+    assert_eq!(d.cell_fg(1, 4), crate::tui::theme::YELLOW);
+}
+
+#[test]
+fn r_re_pulls_the_thread_and_o_opens_its_pr() {
+    let mut d = Driver::threads(&[bump_with_pr()], 46, 24);
+    // On the group header, neither key has a thread to act on.
+    d.key(KeyCode::Char('r'), KeyModifiers::NONE);
+    d.key(KeyCode::Char('o'), KeyModifiers::NONE);
+    assert!(d.thread_runs().is_empty());
+
+    down(&mut d, 1);
+    d.key(KeyCode::Char('r'), KeyModifiers::NONE);
+    d.key(KeyCode::Char('o'), KeyModifiers::NONE);
+    enter(&mut d);
+    d.key(KeyCode::Char('r'), KeyModifiers::NONE);
+    assert_eq!(
+        d.thread_runs(),
+        [
+            "feedr thread pull bump-parser",
+            "open https://github.com/acme/widgets/pull/18",
+            "feedr thread pull bump-parser",
+        ]
+    );
+    assert!(
+        d.screen()
+            .iter()
+            .any(|l| l.contains("r re-pull · o open PR")),
+        "{:#?}",
+        d.screen()
+    );
+    assert!(d.herdr_calls().is_empty());
+}
+
+#[test]
+fn o_does_nothing_on_a_thread_without_a_pr() {
+    let mut d = Driver::threads(&board(), 46, 24);
+    down(&mut d, 1);
+    d.key(KeyCode::Char('o'), KeyModifiers::NONE);
+    assert!(d.thread_runs().is_empty(), "{:?}", d.thread_runs());
 }

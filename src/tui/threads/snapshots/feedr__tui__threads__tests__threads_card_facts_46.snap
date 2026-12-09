@@ -1,6 +1,5 @@
 ---
 source: src/tui/threads/tests.rs
-assertion_line: 426
 expression: "d.screen().join(\"\\n\")"
 ---
 ← Esc back
@@ -18,4 +17,4 @@ Facts · 3m old
 · review asked of @octo-reviewer
 ✗ conflicted
 
-r re-pull · o open PR
+g go to session · r re-pull · o open PR

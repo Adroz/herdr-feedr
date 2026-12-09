@@ -1,6 +1,5 @@
 ---
 source: src/tui/threads/tests.rs
-assertion_line: 567
 expression: "d.screen().join(\"\\n\")"
 ---
 ← Esc back
@@ -17,5 +16,5 @@ Last report
 Facts
 · unverified: no ev…
 
-r re-pull · o open
-PR
+g go to session · r
+re-pull · o open PR

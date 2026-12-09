@@ -9,6 +9,7 @@
 mod common;
 
 const SKILL: &str = include_str!("../skills/herdr-feedr/SKILL.md");
+const OVERSEER: &str = include_str!("../skills/feedr-overseer/SKILL.md");
 
 /// Split a documented command line the way a shell would: honour double quotes,
 /// drop a trailing `# comment`.
@@ -38,7 +39,11 @@ fn shell_split(line: &str) -> Vec<String> {
 
 /// Every `feedr ...` line the skill tells an agent to run.
 fn documented_invocations() -> Vec<Vec<String>> {
-    SKILL
+    invocations_in(SKILL)
+}
+
+fn invocations_in(skill: &str) -> Vec<Vec<String>> {
+    skill
         .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("feedr "))
@@ -164,4 +169,66 @@ fn the_skill_names_the_today_flag_the_cli_prints() {
         "`feedr list` flags Today items with `{flag}`, but the skill never says so — \
          an agent can't prefer what it can't recognise"
     );
+}
+
+#[test]
+fn every_command_the_overseer_skill_documents_parses() {
+    let invocations = invocations_in(OVERSEER);
+    for verb in ["watch", "list", "show", "gate", "done"] {
+        assert!(
+            invocations
+                .iter()
+                .any(|a| a.get(1).map(String::as_str) == Some(verb)),
+            "the overseer skill never runs `feedr thread {verb}`"
+        );
+    }
+    let home = tempfile::tempdir().unwrap();
+    for args in invocations {
+        // `watch` runs until killed, so each command gets a few seconds: a
+        // parse failure exits at once.
+        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("feedr"));
+        common::hermetic_std(&mut cmd, home.path());
+        let mut child = cmd
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for complaint in PARSE_ERRORS {
+            assert!(
+                !stderr.contains(complaint),
+                "the overseer skill documents `feedr {}`, which the CLI rejects: {stderr}",
+                args.join(" ")
+            );
+        }
+    }
+}
+
+#[test]
+fn the_overseer_skill_carries_the_crate_version_stamp() {
+    assert!(
+        OVERSEER.contains(&format!("Skill version {} ", env!("CARGO_PKG_VERSION"))),
+        "the overseer skill's stamp must match Cargo.toml"
+    );
+}
+
+#[test]
+fn the_overseer_skill_never_asks_an_agent_for_its_status() {
+    for line in OVERSEER
+        .lines()
+        .filter(|l| l.contains("herdr agent prompt"))
+    {
+        let lower = line.to_lowercase();
+        assert!(
+            !lower.contains("status"),
+            "the overseer prompts an agent about its status: {line}"
+        );
+    }
 }

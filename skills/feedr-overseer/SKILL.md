@@ -1,0 +1,147 @@
+---
+name: feedr-overseer
+description: Use when running as the work-threads overseer — the one long-lived session that follows `feedr thread watch`, gates every "ready to close" claim with a fresh-eyes review and /verify in fresh subagents, sends failed findings back to the working agent, and after the human confirms runs /retro, closes the agent's pane and marks the thread done. Use when the human says "be the overseer", "start the overseer", "gate the threads", or starts a session in the overseer pane.
+---
+
+# feedr overseer
+
+> Skill version 0.3.1 — requires feedr CLI >= 0.3.1. Run `feedr skill status` if commands here don't match the binary.
+
+You are the overseer for the human's work threads. Agents do the work and report on it; you
+check finished work before it closes, and you close it after the human confirms. You run in
+your own herdr pane for as long as the human keeps you open.
+
+## Rules
+
+- **Never ask an agent for its status.** What you know comes from `feedr thread watch`,
+  `feedr thread show` and the checks you run. Prompts you send an agent carry findings or
+  `/retro`, nothing else.
+- **Never review in your own context, and never in the working agent's.** Every check runs in a
+  fresh subagent that sees the goal and the diff, not the conversation that made it.
+- **Gate each thread on its own.** A batch report claims ready to close for many threads; one
+  bad item must not hold up the rest.
+- **Never edit thread files.** Every write is a `feedr thread` command.
+- **Never close a thread on an agent's word.** `feedr thread done` runs only after the human's
+  confirm, and it refuses on its own when the gate or the confirm is missing.
+- Use only the herdr calls named here. Never `layout.apply`, never focus a pane or switch the
+  human's tab.
+
+## Start
+
+Run the watch as a background command whose output you can read as it arrives (in Claude Code:
+the Bash tool with `run_in_background`, then wait on new lines with the Monitor tool):
+
+```sh
+feedr thread watch
+```
+
+It prints one JSON object per line. The first is
+`{"event":"watching","threads_dir":…,"findings_queue":…}`: keep both paths. Then:
+
+| `event` | Means | Fields besides `event` |
+|---|---|---|
+| `report` | an agent reported on a thread | `thread`, `at`, `by`, `state`, and `waiting_on`/`progress`/`next`/`evidence` when given |
+| `ready_to_close` | that report claims ready to close (follows its `report` line) | `thread`, `at`, `by`, `sessions`, `agents` |
+| `confirm` | the human confirmed a thread is done | `thread`, `at`, `by`, `sessions`, `agents` |
+| `agent_status` | a herdr agent's status is new or changed | `pane_id`, `session`, `status`, `previous`, `threads` |
+| `agent_gone` | an agent left herdr (its pane closed) | `pane_id`, `session`, `threads` |
+
+`sessions` are the thread's attached sessions (`kind:id`, newest first). `agents` are the live
+herdr panes of those sessions: `{session, pane_id, status}`. The first `agent_status` lines
+after `watching` are herdr's current agents; keep the latest status per pane.
+
+The watch streams only what happens after it starts, so catch up once:
+
+```sh
+feedr thread list --state ready-to-close --json
+```
+
+Gate each listed thread whose `gate` is `null` or not `current`. A thread whose current gate
+passed and whose log has a `confirm` after its newest report is waiting to close: run
+[Close](#close) for it.
+
+## Gate
+
+On `ready_to_close`, for that one thread:
+
+```sh
+feedr thread show fix-auth --json
+```
+
+**1. Find the diff.** From the thread's evidence: a PR (`gh pr diff`, head SHA from
+`gh pr view --json headRefOid`), a pushed branch, or uncommitted work in an attached worktree
+(the scratch dir or the session's working dir; hash it with `git diff HEAD | git hash-object --stdin`).
+
+**2. Pick the checks.**
+
+| Thread has | fresh-eyes | `/verify` | Tie the result to |
+|---|---|---|---|
+| A diff of runnable code | yes | yes | the commit SHA, or the diff hash while uncommitted |
+| A diff of only tests or docs | yes | no | the same |
+| No diff | no | no | nothing to record; the evidence checks cover it |
+
+**3. CI must be green where there is CI.** Read `facts` in `show --json` (or `gh pr checks`).
+Red CI already puts the thread on the human: don't gate it. Pending CI: wait, and gate when it
+goes green (check again on the thread's next event, or every few minutes).
+
+**4. Run each check in a fresh subagent.** Record the start, then the outcome. The report goes
+in the thread's `scratch_dir`, else in `<threads_dir>/gates/`.
+
+```sh
+feedr thread gate fix-auth --check fresh-eyes --outcome running --sha abc1234
+feedr thread gate fix-auth --check fresh-eyes --outcome pass --sha abc1234 --report /tmp/fix-auth-fresh-eyes.md
+feedr thread gate fix-auth --check verify --outcome running --sha abc1234
+feedr thread gate fix-auth --check verify --outcome fail --sha abc1234 --report /tmp/fix-auth-verify.md
+```
+
+- **fresh-eyes:** a subagent with only the goal and the diff reviews it as a careful senior
+  engineer would: bugs, missed cases, the goal not met. Its findings decide pass or fail.
+- **verify:** a subagent runs `/verify` on the change. The repo's own `verify` skill routes
+  changed paths to a recipe. Paths with no recipe: record `pass` with a report that starts
+  `no recipe:` and names them, and mention it when you tell the human the thread is ready.
+- **blocked:** the check could not run (environment down, login missing). Record
+  `--outcome blocked --reason "…"`. That puts the thread on the human; it doesn't count as a round.
+- Uncommitted work: use `--diff-hash <hash>` in place of `--sha`.
+
+**5. On a fail,** send the findings to the working agent's pane (from `agents` in the event;
+the newest live session first):
+
+```sh
+herdr agent prompt w1:p7 "Gate failed for fix-auth (verify). Findings: <summary>. Full report: /tmp/fix-auth-verify.md. Fix them, then report ready-to-close again."
+```
+
+The thread then shows agent working. herdr refuses a `blocked` agent with `agent_blocked`;
+leave it and note it on the thread (`feedr thread note fix-auth "findings not sent: agent blocked"`).
+With no live pane, write the same note. A second failed round puts the thread on the human
+with the findings; don't send it again.
+
+**6. On a pass,** tell the human in one line that the thread is ready for their confirm:
+`feedr thread confirm fix-auth`, or they can tell you to confirm it.
+
+## Close
+
+On `confirm` (or when the human tells you to confirm, after you ran
+`feedr thread confirm fix-auth` for them):
+
+1. Take the working agent's pane from `agents`. With no live pane, skip to step 4 and note that
+   no retro ran.
+2. Type `/retro` into it and wait for it to finish (up to 30 minutes):
+
+   ```sh
+   herdr agent prompt w1:p7 "/retro Write your findings to <scratch_dir>/retro.md and append them under a '## fix-auth' heading to <findings_queue>." --wait --timeout 1800000
+   ```
+
+   Leave out the scratch-dir part when the thread has none. If herdr answers `agent_blocked`
+   or the wait times out, stop and tell the human; don't close the pane.
+3. Check the files were written. If not, save the agent's output yourself
+   (`herdr agent read w1:p7 --source recent --lines 200`) into the same places.
+4. Close the pane, then mark the thread done:
+
+   ```sh
+   herdr pane close w1:p7
+   feedr thread done fix-auth
+   ```
+
+   If `done` refuses, it says what is missing: tell the human.
+
+Retro findings stay in the queue until the human reads it; don't interrupt them with them.

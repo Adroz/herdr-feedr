@@ -1,12 +1,13 @@
-//! Shipping the agent skill (SPEC §5, [#12](https://github.com/Adroz/herdr-feedr/issues/12)).
+//! Shipping the agent skills (SPEC §5, [#12](https://github.com/Adroz/herdr-feedr/issues/12); the
+//! overseer skill, SPEC §10.10).
 //!
 //! herdr has no skill mechanism, so a plugin's `skills/` directory is inert
 //! convention — something has to copy it where agent CLIs look. The binary owns
 //! that job: the skill text is embedded at build time, so `feedr skill install`
 //! works from an installed binary with no checkout present.
 //!
-//! Two target paths, and no others: `~/.agents/skills/herdr-feedr/` (the
-//! agent-neutral home Codex/OpenCode/Pi read) and `~/.claude/skills/herdr-feedr/`
+//! Two target paths per skill, and no others: `~/.agents/skills/<name>/` (the
+//! agent-neutral home Codex/OpenCode/Pi read) and `~/.claude/skills/<name>/`
 //! (Claude Code), the latter preferring a symlink into the former so one refresh
 //! updates both.
 //!
@@ -17,7 +18,27 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-/// The skill text, embedded so installation needs no repo checkout.
+/// One skill the plugin ships, embedded so installation needs no checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skill {
+    /// Its directory name under the skill homes.
+    pub name: &'static str,
+    pub text: &'static str,
+}
+
+/// Every shipped skill: the feed skill, then the overseer (SPEC §10.10).
+pub const SKILLS: &[Skill] = &[
+    Skill {
+        name: SKILL_NAME,
+        text: SKILL,
+    },
+    Skill {
+        name: "feedr-overseer",
+        text: include_str!("../skills/feedr-overseer/SKILL.md"),
+    },
+];
+
+/// The feed skill's text.
 pub const SKILL: &str = include_str!("../skills/herdr-feedr/SKILL.md");
 
 pub const SKILL_NAME: &str = "herdr-feedr";
@@ -54,21 +75,43 @@ pub fn stamped_version(text: &str) -> Option<String> {
     }
 }
 
-pub fn agents_skill_dir(home: &Path) -> PathBuf {
-    home.join(".agents").join("skills").join(SKILL_NAME)
+/// The feed skill's agent-neutral dir.
+#[cfg(test)]
+fn agents_skill_dir(home: &Path) -> PathBuf {
+    agents_dir(home, SKILL_NAME)
 }
 
-pub fn claude_skill_dir(home: &Path) -> PathBuf {
-    home.join(".claude").join("skills").join(SKILL_NAME)
+/// The feed skill's Claude Code dir.
+#[cfg(test)]
+fn claude_skill_dir(home: &Path) -> PathBuf {
+    claude_dir(home, SKILL_NAME)
 }
 
+fn agents_dir(home: &Path, name: &str) -> PathBuf {
+    home.join(".agents").join("skills").join(name)
+}
+
+fn claude_dir(home: &Path, name: &str) -> PathBuf {
+    home.join(".claude").join("skills").join(name)
+}
+
+/// Install (or with `refresh_only`, refresh) every shipped skill. Each
+/// skill is judged on its own: refreshing one never creates another.
 pub fn install(home: &Path, refresh_only: bool) -> Result<Vec<Action>> {
     let mut actions = Vec::new();
-    let agents = agents_skill_dir(home);
-    let claude = claude_skill_dir(home);
+    for skill in SKILLS {
+        actions.extend(install_one(home, skill, refresh_only)?);
+    }
+    Ok(actions)
+}
+
+fn install_one(home: &Path, skill: &Skill, refresh_only: bool) -> Result<Vec<Action>> {
+    let mut actions = Vec::new();
+    let agents = agents_dir(home, skill.name);
+    let claude = claude_dir(home, skill.name);
 
     if agents.exists() || !refresh_only {
-        actions.push(write_copy(&agents)?);
+        actions.push(write_copy(&agents, skill.text)?);
     } else {
         actions.push(Action::SkippedNotInstalled(agents.clone()));
     }
@@ -80,7 +123,7 @@ pub fn install(home: &Path, refresh_only: bool) -> Result<Vec<Action>> {
         Ok(m) if m.file_type().is_symlink() => actions.push(Action::LeftAlone(claude)),
         // A real directory: someone (or an older install) copied rather than
         // linked. Refresh the copy in place instead of swapping it for a link.
-        Ok(_) => actions.push(write_copy(&claude)?),
+        Ok(_) => actions.push(write_copy(&claude, skill.text)?),
         Err(_) if refresh_only => actions.push(Action::SkippedNotInstalled(claude)),
         Err(_) => {
             if let Some(parent) = claude.parent() {
@@ -88,7 +131,7 @@ pub fn install(home: &Path, refresh_only: bool) -> Result<Vec<Action>> {
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
             // Relative, so the link survives a moved home directory.
-            let target = PathBuf::from("../../.agents/skills").join(SKILL_NAME);
+            let target = PathBuf::from("../../.agents/skills").join(skill.name);
             std::os::unix::fs::symlink(&target, &claude)
                 .with_context(|| format!("linking {}", claude.display()))?;
             actions.push(Action::Linked {
@@ -100,17 +143,19 @@ pub fn install(home: &Path, refresh_only: bool) -> Result<Vec<Action>> {
     Ok(actions)
 }
 
-fn write_copy(dir: &Path) -> Result<Action> {
+fn write_copy(dir: &Path, text: &str) -> Result<Action> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let file = dir.join("SKILL.md");
-    std::fs::write(&file, SKILL).with_context(|| format!("writing {}", file.display()))?;
+    std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
     Ok(Action::Wrote(file))
 }
 
+/// Every installed copy of every shipped skill.
 pub fn status(home: &Path) -> Vec<StatusRow> {
     let current = env!("CARGO_PKG_VERSION");
-    [agents_skill_dir(home), claude_skill_dir(home)]
-        .into_iter()
+    SKILLS
+        .iter()
+        .flat_map(|s| [agents_dir(home, s.name), claude_dir(home, s.name)])
         .filter_map(|dir| {
             // A symlinked Claude dir resolves to the same file as the
             // agent-neutral copy; listing it twice would be noise.
@@ -135,6 +180,66 @@ mod tests {
 
     fn read(p: &Path) -> String {
         std::fs::read_to_string(p).unwrap()
+    }
+
+    #[test]
+    fn the_overseer_skill_ships_beside_the_feed_skill() {
+        let names: Vec<&str> = SKILLS.iter().map(|s| s.name).collect();
+        assert_eq!(names, ["herdr-feedr", "feedr-overseer"]);
+    }
+
+    #[test]
+    fn install_writes_and_links_every_shipped_skill() {
+        let home = tempfile::tempdir().unwrap();
+
+        install(home.path(), false).unwrap();
+
+        for s in SKILLS {
+            let written = home
+                .path()
+                .join(".agents/skills")
+                .join(s.name)
+                .join("SKILL.md");
+            assert_eq!(read(&written), s.text, "{}", s.name);
+            let link = home.path().join(".claude/skills").join(s.name);
+            assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(read(&link.join("SKILL.md")), s.text);
+        }
+    }
+
+    #[test]
+    fn refresh_only_refreshes_one_skill_without_creating_the_other() {
+        let home = tempfile::tempdir().unwrap();
+        let feed = home.path().join(".agents/skills/herdr-feedr");
+        std::fs::create_dir_all(&feed).unwrap();
+        std::fs::write(feed.join("SKILL.md"), "old").unwrap();
+
+        install(home.path(), true).unwrap();
+
+        assert_eq!(read(&feed.join("SKILL.md")), SKILL);
+        assert!(!home.path().join(".agents/skills/feedr-overseer").exists());
+    }
+
+    #[test]
+    fn status_lists_each_installed_skill() {
+        let home = tempfile::tempdir().unwrap();
+        install(home.path(), false).unwrap();
+
+        let rows = status(home.path());
+
+        assert_eq!(rows.len(), SKILLS.len(), "{rows:?}");
+    }
+
+    #[test]
+    fn every_shipped_skill_carries_the_crate_version_stamp() {
+        for s in SKILLS {
+            assert_eq!(
+                stamped_version(s.text).as_deref(),
+                Some(env!("CARGO_PKG_VERSION")),
+                "{}",
+                s.name
+            );
+        }
     }
 
     #[test]

@@ -232,3 +232,15 @@ fn the_overseer_skill_never_asks_an_agent_for_its_status() {
         );
     }
 }
+
+#[test]
+fn the_overseer_verify_falls_back_to_run_not_a_no_recipe_pass() {
+    assert!(
+        !OVERSEER.contains("no recipe"),
+        "a /verify with no recipe must not pass: fall back to the `run` skill, else block"
+    );
+    assert!(
+        OVERSEER.contains("`run` skill"),
+        "the overseer's verify step must name Claude Code's `run` skill as its fallback"
+    );
+}

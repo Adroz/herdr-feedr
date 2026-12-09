@@ -412,14 +412,32 @@ pub fn done_blocker(t: &Thread, ctx: &Context) -> Option<String> {
     None
 }
 
-/// `feedr thread done <id>`: append a `done` report, if the gate and the
-/// confirm allow it.
-pub fn done(store: &Store, id: &str, ctx: &Context, author: &Author) -> Result<()> {
+/// Why the facts keep `t` from being done, if they do: they force waiting
+/// on me (red CI, changes requested, a conflict, a ticket comment for me).
+pub fn facts_blocker(t: &Thread, ctx: &Context) -> Option<String> {
+    let reasons = super::resolve::facts_reasons(t, ctx);
+    if reasons.is_empty() {
+        return None;
+    }
+    let why: Vec<&str> = reasons.iter().map(|r| r.text()).collect();
+    Some(format!(
+        "thread {} can't be done: the facts need you: {} \
+         (`feedr thread done {} --force` to close it anyway)",
+        t.id,
+        why.join(" · "),
+        t.id
+    ))
+}
+
+/// `feedr thread done <id>`: append a `done` report, if the facts, the
+/// gate and the confirm allow it. `force` skips only the facts.
+pub fn done(store: &Store, id: &str, ctx: &Context, author: &Author, force: bool) -> Result<()> {
     let lock = store.lock()?;
     let mut t = store.load(id)?;
     t.ensure_open()?;
     super::matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, ctx.facts);
-    if let Some(why) = done_blocker(&t, ctx) {
+    let facts = if force { None } else { facts_blocker(&t, ctx) };
+    if let Some(why) = facts.or_else(|| done_blocker(&t, ctx)) {
         bail!("{why}");
     }
     t.push(

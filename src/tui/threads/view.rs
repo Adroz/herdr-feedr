@@ -39,14 +39,7 @@ fn stale_style() -> Style {
 }
 
 fn reason_text(r: Reason) -> &'static str {
-    match r {
-        Reason::CiRed => "CI red",
-        Reason::ChangesRequested => "changes requested",
-        Reason::Conflicted => "conflicted",
-        Reason::TicketComment => "ticket comment",
-        Reason::GateFailedTwice => "gate failed twice",
-        Reason::GateBlocked => "gate blocked",
-    }
+    r.text()
 }
 
 /// The row's short reason, and whether it is a stale warning: the

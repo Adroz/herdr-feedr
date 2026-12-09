@@ -96,11 +96,13 @@ feedr thread gate fix-auth --check verify --outcome fail --sha abc1234 --report 
 
 - **fresh-eyes:** a subagent with only the goal and the diff reviews it as a careful senior
   engineer would: bugs, missed cases, the goal not met. Its findings decide pass or fail.
-- **verify:** a subagent runs `/verify` on the change. The repo's own `verify` skill routes
-  changed paths to a recipe. Paths with no recipe: record `pass` with a report that starts
-  `no recipe:` and names them, and mention it when you tell the human the thread is ready.
-- **blocked:** the check could not run (environment down, login missing). Record
-  `--outcome blocked --reason "…"`. That puts the thread on the human; it doesn't count as a round.
+- **verify:** a subagent sees the change working. If the repo has its own `verify` skill, the
+  subagent uses it. If not, the subagent uses Claude Code's built-in `run` skill: it launches
+  and drives the project's app to see the change work (it finds a project launch skill, else
+  uses built-in patterns for the project type). What it saw decides pass or fail.
+- **blocked:** the check could not run (environment down, login missing, or a change that
+  can't be run at all). Record `--outcome blocked --reason "…"` with why. That puts the thread
+  on the human; it doesn't count as a round.
 - Uncommitted work: use `--diff-hash <hash>` in place of `--sha`.
 
 **5. On a fail,** send the findings to the working agent's pane (from `agents` in the event;
@@ -142,6 +144,8 @@ On `confirm` (or when the human tells you to confirm, after you ran
    feedr thread done fix-auth
    ```
 
-   If `done` refuses, it says what is missing: tell the human.
+   If `done` refuses, it says what is missing: tell the human. It also refuses while the
+   facts need the human (red CI, changes requested, conflicted, a ticket comment); its
+   `--force` skips only that check. Use `--force` only when the human tells you to.
 
 Retro findings stay in the queue until the human reads it; don't interrupt them with them.

@@ -39,6 +39,20 @@ pub enum Reason {
     GateBlocked,
 }
 
+impl Reason {
+    /// The few words the view and errors show for it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Reason::CiRed => "CI red",
+            Reason::ChangesRequested => "changes requested",
+            Reason::Conflicted => "conflicted",
+            Reason::TicketComment => "ticket comment",
+            Reason::GateFailedTwice => "gate failed twice",
+            Reason::GateBlocked => "gate blocked",
+        }
+    }
+}
+
 /// The five stale rules, numbered as in the spec (SPEC §10.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -122,10 +136,26 @@ fn final_states(_: &Thread, _: &Context, out: &mut Resolved) -> Flow {
 }
 
 /// Rule 2: facts that need me force waiting on me, whatever the report
-/// says. Only facts on open PRs count. Also marks a thread with nothing to
-/// check as unverified.
+/// says. Also marks a thread with nothing to check as unverified.
 fn forced_by_facts(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
     out.unverified = facts::checkable(t).all(|ev| ctx.facts.unverified(ev).is_some());
+    for reason in facts_reasons(t, ctx) {
+        if !out.reasons.contains(&reason) {
+            out.reasons.push(reason);
+        }
+    }
+    if !out.reasons.is_empty() {
+        // Show them in a fixed order, whatever order the evidence is in.
+        out.reasons.sort_by_key(|r| *r as u8);
+        out.state = ClaimedState::WaitingOnMe;
+    }
+    Flow::Continue
+}
+
+/// The facts that force waiting on me, in the spec's order, without
+/// repeats. Only facts on open PRs (and on cards) count.
+pub fn facts_reasons(t: &Thread, ctx: &Context) -> Vec<Reason> {
+    let mut reasons = Vec::new();
     for ev in facts::checkable(t) {
         let Some(entry) = ctx.facts.get(ev) else {
             continue;
@@ -146,17 +176,13 @@ fn forced_by_facts(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
                 Fact::CommentForMe { .. } => Reason::TicketComment,
                 _ => continue,
             };
-            if !out.reasons.contains(&reason) {
-                out.reasons.push(reason);
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
             }
         }
     }
-    if !out.reasons.is_empty() {
-        // Show them in a fixed order, whatever order the evidence is in.
-        out.reasons.sort_by_key(|r| *r as u8);
-        out.state = ClaimedState::WaitingOnMe;
-    }
-    Flow::Continue
+    reasons.sort_by_key(|r| *r as u8);
+    reasons
 }
 
 fn claimed(t: &Thread) -> Option<ClaimedState> {

@@ -143,8 +143,16 @@ pub enum ThreadCmd {
     },
     /// Confirm a thread is done (the human's word, not its agent's)
     Confirm { id: String },
-    /// Mark a thread done: needs a passed gate (if it has a diff) and a confirm
-    Done { id: String },
+    /// Mark a thread done: needs a passed gate (if it has a diff) and a confirm,
+    /// and no facts that need me
+    Done {
+        id: String,
+        /// Close it even though the facts force waiting on me (red CI,
+        /// changes requested, conflicted, a ticket comment for me); the gate
+        /// and the confirm are still needed
+        #[arg(long)]
+        force: bool,
+    },
     /// Move done and parked threads to the archive
     Archive {
         /// Archive threads that finished before this date (YYYY-MM-DD)
@@ -514,7 +522,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             super::gate::confirm(&store, &id, &author(None, false)?)?;
             tokens::push_from_cli(&store, clock::now()?);
         }
-        ThreadCmd::Done { id } => {
+        ThreadCmd::Done { id, force } => {
             let facts = load_facts(&store);
             // The gate's checks need only the facts, not herdr.
             let ctx = Context {
@@ -522,7 +530,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 facts: &facts,
                 live: None,
             };
-            super::gate::done(&store, &id, &ctx, &author(None, false)?)?;
+            super::gate::done(&store, &id, &ctx, &author(None, false)?, force)?;
             tokens::push_from_cli(&store, ctx.now);
         }
         ThreadCmd::Archive { done_before } => {

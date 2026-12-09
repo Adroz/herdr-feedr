@@ -564,3 +564,75 @@ fn gate_confirm_done_and_attach_report_pane_tokens() {
         );
     }
 }
+
+/// Seed PR #12 as open, with `extra` facts.
+fn seed_open_pr(home: &Path, extra: &[Value]) {
+    let dir = common::config_dir(home).join("threads");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut facts = vec![
+        json!({"fact": "pr", "state": "open", "draft": false}),
+        json!({"fact": "head", "sha": "abc1234def"}),
+    ];
+    facts.extend(extra.iter().cloned());
+    let cache = json!({
+        "sources": {"github": {"fetched_at": NOW}},
+        "entries": {"pr:acme/widgets#12": {
+            "source": "github", "fetched_at": NOW, "facts": facts,
+        }},
+    });
+    std::fs::write(dir.join("facts.cache.json"), cache.to_string()).unwrap();
+}
+
+#[test]
+fn done_refuses_while_the_facts_force_waiting_on_me_and_names_why() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    pass(home.path(), &id, "fresh-eyes", "abc1234");
+    pass(home.path(), &id, "verify", "abc1234");
+    confirm(home.path(), &id);
+    seed_open_pr(
+        home.path(),
+        &[
+            json!({"fact": "ci", "status": "red"}),
+            json!({"fact": "merge", "conflicted": true}),
+        ],
+    );
+    done_fails(home.path(), &id, "CI red · conflicted");
+    done_fails(home.path(), &id, "--force");
+
+    // --force skips only the facts: it closes the thread.
+    ok(me(home.path()).args(["done", &id, "--force"]));
+    assert_eq!(show(home.path(), &id)["state"], "done");
+}
+
+#[test]
+fn done_refuses_on_changes_requested() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    pass(home.path(), &id, "verify", "abc1234");
+    confirm(home.path(), &id);
+    seed_open_pr(
+        home.path(),
+        &[json!({"fact": "review", "decision": "changes-requested"})],
+    );
+    done_fails(home.path(), &id, "changes requested");
+}
+
+#[test]
+fn done_force_still_needs_the_gate_and_the_confirm() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    seed_open_pr(home.path(), &[json!({"fact": "ci", "status": "red"})]);
+    let force_fails = |complaint: &str| {
+        me(home.path())
+            .args(["done", &id, "--force"])
+            .assert()
+            .failure()
+            .stderr(contains(complaint));
+    };
+    force_fails("no passed gate");
+    pass(home.path(), &id, "verify", "abc1234");
+    force_fails("not confirmed");
+    confirm(home.path(), &id);
+    ok(me(home.path()).args(["done", &id, "--force"]));
+}

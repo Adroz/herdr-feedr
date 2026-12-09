@@ -10,6 +10,7 @@
           "isDraft": true,
           "updatedAt": "2026-12-08T22:15:00Z",
           "headRefOid": "a1b2c3d",
+          "headRefName": "add-retry",
           "repository": { "nameWithOwner": "acme/widgets" },
           "labels": { "nodes": [] },
           "reviewDecision": null,

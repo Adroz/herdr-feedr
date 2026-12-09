@@ -13,6 +13,7 @@ pub mod gate;
 pub mod goto;
 pub mod hooks;
 pub mod live;
+pub mod matching;
 pub mod priorities;
 pub mod puller;
 pub mod resolve;

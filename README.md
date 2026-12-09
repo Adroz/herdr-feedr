@@ -98,9 +98,11 @@ or run `feedr threads` in any pane. Each thread takes two lines: its goal, then 
 | `Esc` | Leave the recall card |
 | `r` | Re-pull the thread's PRs from GitHub now (`feedr thread pull <id>`) |
 | `o` | Open the thread's PR in the browser |
+| `a` | On unclaimed evidence: pick a thread to attach it to (`feedr thread attach <id> <evidence>`) |
+| `d` | On unclaimed evidence: dismiss it until something new happens on it (`feedr thread dismiss <evidence>`) |
 | `q` | Quit |
 
-The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report, its pulled facts and sessions. The rest of the key map (`g`, `a`, `d`, `p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread or the facts change.
+The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report, its pulled facts and sessions. The rest of the key map (`p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread or the facts change.
 
 ### GitHub facts
 
@@ -127,6 +129,25 @@ done_sections = ["Done"]           # section names or ids
 me = "<your user id>"              # comments by anyone else are for you
 token_service = "<service>"        # keychain service holding the token
 # token_account = "<account>"      # default: $USER
+```
+
+### CI facts
+
+Every 5 minutes the puller also lists recent builds from your CI's REST API with `curl`, using a token it reads from the macOS keychain (`security find-generic-password -s <token_service> -w`). Deploy builds you started become deploy evidence with their result; a build a bot ran for you that opened a PR links that PR to you, so its GitHub facts are pulled too. Without the config or a token, deploy evidence shows as unverified and nothing fails.
+
+```toml
+[threads.ci]
+api = "https://ci.example.com/api/your-org"  # builds are listed from <api>/pipelines/<p>/builds
+token_service = "your-ci-token"    # keychain service holding the token
+me = "your-ci-user-id"             # builds you started name this id
+pipelines = ["your-deploy-pipeline", "your-batch-pipeline"]
+started_by_key = "your-started-by-key"  # meta-data naming who a bot build ran for
+pr_key = "your-pr-url-key"         # meta-data holding the URL of the PR a build opened
+
+[threads.ci.deploy]                # a build is a deploy when any of these match
+pipelines = ["your-deploy-pipeline"]
+message_prefix = "Deploy "
+item_env = "YOUR_ITEM_VAR"         # env var naming the deployed item
 ```
 
 ## Teach your agent

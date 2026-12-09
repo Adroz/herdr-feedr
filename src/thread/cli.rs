@@ -1,9 +1,9 @@
-//! `feedr thread <verb>` (SPEC §10). Every v1 verb is declared here so each
-//! feature fills in its own arm; verbs not built yet are hidden from help
-//! and fail with "not built yet".
+//! `feedr thread <verb>` (SPEC §10). Every v1 verb is declared here, and
+//! each feature fills in its own arm.
 
 use super::facts::{self, FactsCache};
 use super::live::Live;
+use super::matching::{self, IgnoreList, Owners};
 use super::priorities::{self, Priorities};
 use super::resolve::{self, Context};
 use super::store::Store;
@@ -98,22 +98,26 @@ pub enum ThreadCmd {
         /// Only threads serving this priority slug
         #[arg(long)]
         priority: Option<String>,
-        /// Only threads done on or after this date (YYYY-MM-DD)
-        #[arg(long, hide = true)]
+        /// Only threads done on or after this date (YYYY-MM-DD), archived
+        /// or not
+        #[arg(long)]
         done_since: Option<String>,
-        /// Include archived threads
-        #[arg(long, hide = true)]
+        /// Only archived threads
+        #[arg(long)]
         archived: bool,
+        /// List the evidence no thread owns instead (SPEC §10.6)
+        #[arg(long, conflicts_with_all = ["state", "tag", "priority", "done_since", "archived"])]
+        unclaimed: bool,
     },
-    /// Attach evidence to a thread
-    #[command(hide = true)]
+    /// Attach evidence to a thread; evidence another thread owns is refused
     Attach {
         id: String,
+        /// pr:owner/repo#N, ticket:ID, deploy:PIPELINE/BUILD, session:KIND:ID
+        /// or a PR URL
         #[arg(required = true)]
         evidence: Vec<String>,
     },
-    /// Dismiss unclaimed evidence
-    #[command(hide = true)]
+    /// Dismiss unclaimed evidence until something new happens on it
     Dismiss { evidence: String },
     /// Record one done-gate check
     Gate {
@@ -142,8 +146,8 @@ pub enum ThreadCmd {
     /// Mark a thread done: needs a passed gate (if it has a diff) and a confirm
     Done { id: String },
     /// Move done and parked threads to the archive
-    #[command(hide = true)]
     Archive {
+        /// Archive threads that finished before this date (YYYY-MM-DD)
         #[arg(long)]
         done_before: String,
     },
@@ -228,10 +232,6 @@ struct Report {
     evidence: Vec<Evidence>,
 }
 
-fn not_built(verb: &str, section: &str) -> Result<()> {
-    bail!("`feedr thread {verb}` is not built yet (SPEC §{section})")
-}
-
 pub fn run(cmd: ThreadCmd) -> Result<()> {
     let store = Store::from_env();
     match cmd {
@@ -253,6 +253,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             let now = clock::now()?;
             let lock = store.lock()?;
             let id = store.new_id(&lock, &goal)?;
+            let owners = owners(&store)?;
+            for ev in &report.evidence {
+                owners.check(ev, &id)?;
+            }
             let mut t = Thread::new(id.clone(), goal, now);
             t.tags = tags;
             t.priority = priority;
@@ -284,9 +288,14 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             // Load and check every thread before writing any, so a bad
             // entry fails the whole call rather than half of it.
             let mut threads = Vec::new();
+            let mut owners = owners(&store)?;
             for r in &reports {
                 let t = store.load(&r.id)?;
                 t.ensure_open()?;
+                for ev in &r.evidence {
+                    owners.check(ev, &t.id)?;
+                    owners.claim(ev, &t.id);
+                }
                 threads.push(t);
             }
             for (mut t, r) in threads.into_iter().zip(reports) {
@@ -353,12 +362,16 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         }
         ThreadCmd::Show { id, json } => {
             let t = store.load(&id)?;
+            let archived = store.is_archived(&id);
             let facts = load_facts(&store);
             let ctx = context(&facts)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&to_json(&t, &ctx))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&to_json(&t, &ctx, archived))?
+                );
             } else {
-                print!("{}", show_text(&t, &ctx));
+                print!("{}", show_text(&t, &ctx, archived));
             }
         }
         ThreadCmd::List {
@@ -368,26 +381,48 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             priority,
             done_since,
             archived,
+            unclaimed,
         } => {
-            if done_since.is_some() || archived {
-                return not_built("list --done-since/--archived", "10.12");
+            if unclaimed {
+                return list_unclaimed(&store, json);
             }
+            let done_since = done_since
+                .map(|d| parse_date(&d, "--done-since"))
+                .transpose()?;
             let facts = load_facts(&store);
             let ctx = context(&facts)?;
-            let mut rows: Vec<(Thread, resolve::Resolved)> = store
-                .list_live()?
+            // --archived reads the archive only; --done-since both dirs,
+            // since done threads move to the archive.
+            let mut threads: Vec<(Thread, bool)> = Vec::new();
+            if !archived {
+                threads.extend(store.list_live()?.into_iter().map(|t| (t, false)));
+            }
+            if archived || done_since.is_some() {
+                let (old, skipped) = store.load_archived()?;
+                for (id, e) in skipped {
+                    eprintln!("feedr: warning: skipping archived thread {id}: {e:#}");
+                }
+                threads.extend(old.into_iter().map(|t| (t, true)));
+            }
+            let mut rows: Vec<(Thread, bool, resolve::Resolved)> = threads
                 .into_iter()
-                .map(|t| {
+                .map(|(t, a)| {
                     let r = resolve::resolve(&t, &ctx);
-                    (t, r)
+                    (t, a, r)
                 })
-                .filter(|(t, r)| {
-                    let state_ok = if state.is_empty() {
-                        r.state != ClaimedState::Done
-                    } else {
+                .filter(|(t, _, r)| {
+                    let state_ok = if !state.is_empty() {
                         state.contains(&r.state)
+                    } else {
+                        archived || done_since.is_some() || r.state != ClaimedState::Done
                     };
+                    let done_ok = done_since.is_none_or(|d| {
+                        t.claim().is_some_and(|c| {
+                            c.state == ClaimedState::Done && c.at.date_naive() >= d
+                        })
+                    });
                     state_ok
+                        && done_ok
                         && tag.iter().all(|want| t.tags.contains(want))
                         && priority
                             .as_ref()
@@ -395,18 +430,57 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 })
                 .collect();
             // Newest activity first.
-            rows.sort_by(|(a, _), (b, _)| last_at(b).cmp(&last_at(a)).then(a.id.cmp(&b.id)));
+            rows.sort_by(|(a, _, _), (b, _, _)| last_at(b).cmp(&last_at(a)).then(a.id.cmp(&b.id)));
             if json {
-                let all: Vec<Value> = rows.iter().map(|(t, _)| to_json(t, &ctx)).collect();
+                let all: Vec<Value> = rows.iter().map(|(t, a, _)| to_json(t, &ctx, *a)).collect();
                 println!("{}", serde_json::to_string_pretty(&all)?);
             } else {
-                for (t, r) in &rows {
-                    println!("{}  [{}]  {}", t.id, r.state, t.goal);
+                for (t, a, r) in &rows {
+                    let mark = if *a { "  (archived)" } else { "" };
+                    println!("{}  [{}]  {}{mark}", t.id, r.state, t.goal);
                 }
             }
         }
-        ThreadCmd::Attach { .. } | ThreadCmd::Dismiss { .. } => {
-            return not_built("attach/dismiss", "10.6")
+        ThreadCmd::Attach { id, evidence } => {
+            let evs = evidence
+                .iter()
+                .map(|e| e.parse())
+                .collect::<Result<Vec<Evidence>>>()?;
+            let author = author(None, false)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            if store.is_archived(&id) {
+                bail!("thread {id} is archived; archived threads take no evidence");
+            }
+            let mut t = store.load(&id)?;
+            let mut owners = owners(&store)?;
+            for ev in &evs {
+                owners.check(ev, &t.id)?;
+                owners.claim(ev, &t.id);
+            }
+            for ev in evs {
+                if !t.evidence.iter().any(|a| a.evidence == ev) {
+                    t.attach(ev.clone(), now, &author);
+                    t.push(now, &author, Entry::Attach { evidence: ev });
+                }
+            }
+            store.save(&lock, &t)?;
+        }
+        ThreadCmd::Dismiss { evidence } => {
+            let ev: Evidence = evidence.parse()?;
+            if !matching::ownable(&ev) {
+                bail!("{ev} is a session; only a PR, ticket or deploy can be dismissed");
+            }
+            let author = author(None, false)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            if let Some((owner, _)) = owners(&store)?.owner(&ev) {
+                bail!("{ev} belongs to thread {owner}; only unclaimed evidence can be dismissed");
+            }
+            let facts = load_facts(&store);
+            let mut list = IgnoreList::load(store.dir())?;
+            list.dismiss(&ev, facts.get(&ev), now, &author);
+            list.save(&lock, store.dir())?;
         }
         ThreadCmd::Gate {
             id,
@@ -438,7 +512,15 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             };
             super::gate::done(&store, &id, &ctx, &author(None, false)?)?
         }
-        ThreadCmd::Archive { .. } => return not_built("archive", "10.12"),
+        ThreadCmd::Archive { done_before } => {
+            let before = parse_date(&done_before, "--done-before")?;
+            let lock = store.lock()?;
+            let moved = store.archive_finished(&lock, |at| at.date_naive() < before)?;
+            drop(lock);
+            for id in moved {
+                println!("{id}");
+            }
+        }
         ThreadCmd::Pull { id } => {
             let n = super::puller::pull_thread(&store, &id, clock::now()?)?;
             match n {
@@ -472,6 +554,42 @@ fn load_facts(store: &Store) -> FactsCache {
     })
 }
 
+/// Who owns what, across live and archived threads and the facts cache.
+fn owners(store: &Store) -> Result<Owners> {
+    Ok(Owners::of(&store.list_all()?, &load_facts(store)))
+}
+
+/// `list --unclaimed`: the evidence no thread owns and no dismissal hides.
+fn list_unclaimed(store: &Store, json: bool) -> Result<()> {
+    let facts = load_facts(store);
+    let owners = Owners::of(&store.list_all()?, &facts);
+    let ignored = IgnoreList::load(store.dir())?;
+    let rows = matching::unclaimed(&owners, &facts, &ignored);
+    if json {
+        let all: Vec<Value> = rows
+            .iter()
+            .map(|u| {
+                json!({
+                    "ref": u.evidence,
+                    "title": u.entry.title,
+                    "url": u.entry.url,
+                    "source": u.entry.source,
+                    "updated_at": u.entry.updated_at,
+                    "resurfaced": u.resurfaced,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&all)?);
+    } else {
+        for u in &rows {
+            let title = u.entry.title.as_deref().unwrap_or("");
+            let new = if u.resurfaced { "  (new activity)" } else { "" };
+            println!("{}  {title}{new}", u.evidence);
+        }
+    }
+    Ok(())
+}
+
 /// What the resolver needs, with herdr's agents when herdr answers.
 fn context(facts: &FactsCache) -> Result<Context<'_>> {
     let now = clock::now()?;
@@ -491,6 +609,11 @@ fn author(flag: Option<&str>, required: bool) -> Result<Author> {
         Err(e) if required || flag.is_some() => Err(e),
         Err(_) => Ok(Author::Me),
     }
+}
+
+fn parse_date(s: &str, flag: &str) -> Result<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+        .map_err(|_| anyhow!("{flag} takes a date as YYYY-MM-DD, got \"{s}\""))
 }
 
 fn one_line(s: &str, what: &str) -> Result<String> {
@@ -579,7 +702,7 @@ fn last_at(t: &Thread) -> Option<Time> {
 
 /// A thread as `show --json` and `list --json` print it. These field names
 /// are a contract for scripts and the overseer (SPEC §10.1).
-fn to_json(t: &Thread, ctx: &Context) -> Value {
+fn to_json(t: &Thread, ctx: &Context, archived: bool) -> Value {
     let r = resolve::resolve(t, ctx);
     let c = t.claim();
     json!({
@@ -602,6 +725,7 @@ fn to_json(t: &Thread, ctx: &Context) -> Value {
         "priority": t.priority,
         "scratch_dir": t.scratch_dir,
         "created_at": t.created_at,
+        "archived": archived,
         "log": t.log,
     })
 }
@@ -617,13 +741,16 @@ fn facts_json(t: &Thread, cache: &FactsCache) -> Value {
     Value::Object(map)
 }
 
-fn show_text(t: &Thread, ctx: &Context) -> String {
+fn show_text(t: &Thread, ctx: &Context, archived: bool) -> String {
     use std::fmt::Write as _;
     let r = resolve::resolve(t, ctx);
     let c = t.claim();
     let mut out = String::new();
     let _ = writeln!(out, "{} — {}", t.id, t.goal);
     let _ = writeln!(out, "state: {}", r.state);
+    if archived {
+        let _ = writeln!(out, "archived");
+    }
     if !r.reasons.is_empty() {
         let rs: Vec<String> = r
             .reasons

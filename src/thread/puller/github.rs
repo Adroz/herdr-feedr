@@ -16,7 +16,7 @@ pub type LabelMap = BTreeMap<String, LabelFact>;
 
 /// The fields every query asks of a PR.
 const PR_FIELDS: &str = "fragment pr on PullRequest { \
-  number url title state isDraft updatedAt headRefOid \
+  number url title state isDraft updatedAt headRefOid headRefName \
   repository { nameWithOwner } \
   labels(first: 30) { nodes { name } } \
   reviewDecision mergeable mergeStateStatus \
@@ -218,6 +218,12 @@ fn pr_entry(n: &Value, now: Time, labels: &LabelMap) -> Option<(Evidence, FactEn
         });
     }
 
+    if let Some(name) = n["headRefName"].as_str() {
+        facts.push(Fact::Branch {
+            name: name.to_string(),
+        });
+    }
+
     let updated_at = n["updatedAt"]
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
@@ -290,6 +296,9 @@ mod tests {
                 Fact::Head {
                     sha: "a1b2c3d".into()
                 },
+                Fact::Branch {
+                    name: "add-retry".into()
+                },
             ]
         );
 
@@ -332,6 +341,17 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_pr_names_its_head_branch_for_matching() {
+        let entries = search_facts(&fixture("search.json"), now(), &LabelMap::new()).unwrap();
+        assert!(
+            facts_of(&entries, "pr:acme/widgets#12").contains(&Fact::Branch {
+                name: "add-retry".into()
+            })
+        );
+        assert!(search_query().contains("headRefName"));
     }
 
     #[test]

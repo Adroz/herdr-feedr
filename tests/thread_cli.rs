@@ -466,21 +466,6 @@ fn concurrent_writers_lose_no_entries() {
 }
 
 #[test]
-fn verbs_not_built_yet_say_so() {
-    let home = tempfile::tempdir().unwrap();
-    for args in [
-        vec!["attach", "x", "pr:acme/widgets#1"],
-        vec!["list", "--archived"],
-    ] {
-        thread(home.path())
-            .args(&args)
-            .assert()
-            .failure()
-            .stderr(contains("not built yet"));
-    }
-}
-
-#[test]
 fn the_feed_file_flag_is_ignored() {
     let home = tempfile::tempdir().unwrap();
     let feed = home.path().join("feed.md");

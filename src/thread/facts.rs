@@ -32,6 +32,23 @@ pub struct FactsCache {
     /// Facts by evidence (`pr:owner/repo#12`).
     #[serde(default)]
     pub entries: BTreeMap<String, FactEntry>,
+    /// PRs a bot opened for me, by PR evidence, found through the CI build
+    /// that opened them (SPEC §10.7). The GitHub source pulls their facts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub created_prs: BTreeMap<String, CreatedPr>,
+}
+
+/// The CI build that opened a PR for me.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatedPr {
+    pub source: String,
+    pub fetched_at: Time,
+    /// `<pipeline>/<build number>`.
+    pub build: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Who started the build: my CI user id.
+    pub started_by: String,
 }
 
 /// When a source last pulled, and why its newest pull failed, if it did.
@@ -81,6 +98,27 @@ pub enum CiStatus {
     Pending,
 }
 
+/// How a deploy build ended, or that it hasn't yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeployResult {
+    Passed,
+    Failed,
+    Canceled,
+    Running,
+}
+
+impl DeployResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeployResult::Passed => "passed",
+            DeployResult::Failed => "failed",
+            DeployResult::Canceled => "canceled",
+            DeployResult::Running => "running",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewDecision {
@@ -115,6 +153,22 @@ pub enum Fact {
     /// The newest comment on a card that is for me: by someone else, after
     /// my newest story on the card.
     CommentForMe { by: String, at: Time },
+    /// The PR's head branch: a thread that names the branch owns the PR
+    /// (SPEC §10.6).
+    Branch { name: String },
+    /// The newest comment that mentions me: new activity on dismissed
+    /// evidence (SPEC §10.6).
+    Mention { at: Time },
+    /// This evidence goes with `evidence`, by a deterministic join a
+    /// source knows (`via`: item name, build metadata, liveness lease).
+    /// The owner of one owns the other (SPEC §10.6).
+    Join { evidence: Evidence, via: String },
+    /// A deploy build's result, and the item it deployed (SPEC §10.7).
+    Deploy {
+        result: DeployResult,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -171,6 +225,21 @@ impl FactsCache {
                 unverified: None,
             },
         );
+    }
+
+    /// Replace every PR link of `source` with `links`.
+    pub fn replace_created_prs(&mut self, source: &str, links: Vec<(Evidence, CreatedPr)>) {
+        self.created_prs.retain(|_, l| l.source != source);
+        for (ev, l) in links {
+            self.created_prs.insert(ev.to_string(), l);
+        }
+    }
+
+    /// Whether the source that checks `ev` has pulled at least once.
+    pub fn pulled(&self, ev: &Evidence) -> bool {
+        source_of(ev)
+            .and_then(|s| self.sources.get(s))
+            .is_some_and(|s| s.fetched_at.is_some())
     }
 
     /// Add or replace these entries only (a re-pull of one thread).
@@ -239,7 +308,7 @@ impl FactEntry {
 }
 
 /// The source that pulls facts on `ev`; a session has none.
-fn source_of(ev: &Evidence) -> Option<&'static str> {
+pub fn source_of(ev: &Evidence) -> Option<&'static str> {
     match ev {
         Evidence::Pr { .. } => Some("github"),
         Evidence::Ticket { .. } => Some("tickets"),
@@ -265,10 +334,15 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
         let name = short(ev);
         let Some(entry) = cache.get(ev) else {
             let line = match cache.unverified(ev) {
-                Some(why) => format!("{name} unverified: {why}"),
-                None => format!("{name} not pulled"),
+                Some(why) => (Mark::Neutral, format!("{name} unverified: {why}")),
+                // CI fetches every deploy a thread holds, so after its first
+                // pull a deploy it has no entry for doesn't exist there.
+                None if matches!(ev, Evidence::Deploy { .. }) && cache.pulled(ev) => {
+                    (Mark::Bad, format!("{name} missing"))
+                }
+                None => (Mark::Neutral, format!("{name} not pulled")),
             };
-            out.push((Mark::Neutral, line));
+            out.push(line);
             continue;
         };
         for f in &entry.facts {
@@ -324,7 +398,19 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
                     (mark, format!("{name} in {section}"))
                 }
                 Fact::CommentForMe { by, .. } => (Mark::Bad, format!("{name} comment from {by}")),
-                Fact::Head { .. } | Fact::Unknown => continue,
+                Fact::Deploy { result, .. } => {
+                    let mark = match result {
+                        DeployResult::Passed => Mark::Good,
+                        DeployResult::Failed | DeployResult::Canceled => Mark::Bad,
+                        DeployResult::Running => Mark::Neutral,
+                    };
+                    (mark, format!("{name} {}", result.as_str()))
+                }
+                Fact::Head { .. }
+                | Fact::Branch { .. }
+                | Fact::Mention { .. }
+                | Fact::Join { .. }
+                | Fact::Unknown => continue,
             };
             out.push(line);
         }
@@ -336,6 +422,7 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
 fn short(ev: &Evidence) -> String {
     match ev {
         Evidence::Pr { number, .. } => format!("PR #{number}"),
+        Evidence::Deploy { pipeline, build } => format!("deploy {pipeline}/{build}"),
         other => other.to_string(),
     }
 }

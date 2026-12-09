@@ -25,6 +25,16 @@ fn spawn(mut cmd: Command) {
     }
 }
 
+/// A key is the human acting: drop what would make the command resolve an
+/// agent as its author (an `attach` is then logged by `me`), whatever the
+/// pane's own environment holds.
+fn as_human(mut cmd: Command) -> Command {
+    for var in ["FEEDR_AGENT", "HERDR_ENV", "CLAUDE_CODE_SESSION_ID"] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 impl ThreadRunner for ProcessRunner {
     fn feedr(&mut self, args: &[&str]) {
         let Ok(exe) = std::env::current_exe() else {
@@ -32,7 +42,7 @@ impl ThreadRunner for ProcessRunner {
         };
         let mut cmd = Command::new(exe);
         cmd.args(args);
-        spawn(cmd);
+        spawn(as_human(cmd));
     }
 
     fn open_url(&mut self, url: &str) {
@@ -62,5 +72,25 @@ impl ThreadRunner for RecordingRunner {
 
     fn open_url(&mut self, url: &str) {
         self.0.borrow_mut().push(format!("open {url}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_runs_its_command_as_the_human_not_an_agent() {
+        let mut cmd = Command::new("feedr");
+        cmd.env("FEEDR_AGENT", "claude:x");
+        let cmd = as_human(cmd);
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for var in ["FEEDR_AGENT", "HERDR_ENV", "CLAUDE_CODE_SESSION_ID"] {
+            assert!(removed.contains(&var.to_string()), "{var} kept");
+        }
     }
 }

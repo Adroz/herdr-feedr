@@ -204,7 +204,7 @@ The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `
 
 ### 10.3 GitHub facts, forced state and stale rules ([#66](https://github.com/Adroz/herdr-feedr/issues/66))
 
-**Facts cache.** `<threads dir>/facts.cache.json`, written only by the puller (`thread puller` and `thread pull`) under its own lock (`facts.cache.json.lock`, atomic rename); agents never write it, and thread files never hold facts. Tests may seed it, so its shape is a contract: `{"sources": {<source>: {"fetched_at"?, "error"?}}, "entries": {<evidence>: {"source", "fetched_at", "url"?, "title"?, "updated_at"?, "facts": [...]}}}`. `sources.<name>.fetched_at` is the source's last pull that worked, and `error` why its newest pull failed. Each fact is tagged by `fact`: `{"fact": "pr", "state": "open"|"merged"|"closed", "draft"}`, `{"fact": "ci", "status": "green"|"red"|"pending"}`, `{"fact": "review", "decision"?: "approved"|"changes-requested"|"review-required", "requested"?: ["@login", …]}`, `{"fact": "merge", "conflicted"}`, `{"fact": "head", "sha"}`. A fact of a kind feedr doesn't know is ignored. A full pull of a source replaces that source's entries only; a failed pull keeps them and records `error`. A cache that doesn't read is warned about and treated as empty.
+**Facts cache.** `<threads dir>/facts.cache.json`, written only by the puller (`thread puller` and `thread pull`) under its own lock (`facts.cache.json.lock`, atomic rename); agents never write it, and thread files never hold facts. Tests may seed it, so its shape is a contract: `{"sources": {<source>: {"fetched_at"?, "error"?, "unverified"?}}, "entries": {<evidence>: {"source", "fetched_at", "url"?, "title"?, "updated_at"?, "facts": [...]}}}`. `sources.<name>.fetched_at` is the source's last pull that worked, `error` why its newest pull failed, and `unverified` why the source can't pull at all (§10.8). Each fact is tagged by `fact`: `{"fact": "pr", "state": "open"|"merged"|"closed", "draft"}`, `{"fact": "ci", "status": "green"|"red"|"pending"}`, `{"fact": "review", "decision"?: "approved"|"changes-requested"|"review-required", "requested"?: ["@login", …]}`, `{"fact": "merge", "conflicted"}`, `{"fact": "head", "sha"}`. A fact of a kind feedr doesn't know is ignored. A full pull of a source replaces that source's entries only; a failed pull keeps them and records `error`. A cache that doesn't read is warned about and treated as empty.
 
 **GitHub source.** One GraphQL search, `is:pr is:open author:@me` plus `[threads.github] search` from `config.toml` (for example `"org:acme"`), run as `gh api graphql` (`FEEDR_GH_BIN` overrides `gh`). For each PR it records its state and draft flag, the CI rollup of its head commit (`SUCCESS` green, `FAILURE`/`ERROR` red, `PENDING`/`EXPECTED` pending), the review decision and requested reviewers, whether it conflicts (`mergeable` `CONFLICTING` or `mergeStateStatus` `DIRTY`; `MERGEABLE` means not; `UNKNOWN` records nothing), its head SHA, its URL, title and last update. Some repos leave the review decision or merge state empty; for them, `[threads.github.labels]` maps a label (matched ignoring case) to a fact: `"<label>" = "ci-red" | "changes-requested" | "conflicted"`. A mapped label wins over what GitHub says. Every PR the search finds is cached, owned by a thread or not.
 
@@ -216,7 +216,7 @@ The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `
 
 **Stale rules.** Each adds `{rule, why}` to `stale` and never changes the state. Rule 1 and 5 are §10.4 and §10.9.
 
-- 2 `ready-but-unfinished`: the claim is ready to close and the facts say an attached PR is open: `says ready, PR #12 still open` (or `says ready, N PRs still open`).
+- 2 `ready-but-unfinished`: the claim is ready to close and the facts say an attached PR is open: `says ready, PR #12 still open` (or `says ready, N PRs still open`), or a card is outside a done section (§10.8).
 - 3 `others-quiet`: the claim is waiting on others and nothing has changed for 3 working days: no log entry, no attach, no `updated_at` on the thread's evidence. Working days are Monday to Friday, counted as 24-hour stretches in the current offset: `no change for 3 working days`.
 - 4 `unknown-pr`: the newest report's waiting on, progress or next names a PR the thread's evidence doesn't hold: a GitHub PR URL, `owner/repo#N`, or `PR #N` / `PR#N` (a bare `#N` is not taken for a PR): `names PR #13, not in evidence`.
 
@@ -253,7 +253,20 @@ _Not built yet._
 
 ### 10.8 Ticket-board facts ([#71](https://github.com/Adroz/herdr-feedr/issues/71))
 
-_Not built yet._
+**Source.** Each puller loop (§10.3) also pulls the ticket board: for each `ticket:<id>` the live threads hold, two REST GETs, `<api>/tasks/<id>` and `<api>/tasks/<id>/stories` (with `opt_fields`), each answering `{"data": …}` or `{"errors": [{"message"}]}`. A pure function turns the two responses into the card's entry (source `tickets`): its name as `title`, `permalink_url` as `url`, `modified_at` as `updated_at`, and two facts:
+
+- `{"fact": "section", "name", "done"}`: the card's section on the board `project` (else on its first board). `done` when the section's id or name (ignoring case) is in `done_sections`, or the card is completed.
+- `{"fact": "comment-for-me", "by", "at"}`: the newest `comment_added` story by anyone but `me`, newer than my newest story of any kind on the card. Without `me`, no comment counts.
+
+A card the board refuses is left out and its message recorded in `sources.tickets.error` (and on stderr); the cards that worked are still written, and the pull doesn't fail. Card ids are letters, digits, `-` and `_`.
+
+**Config.** `[threads.tickets]` in `config.toml`: `api` (base URL), `project`, `done_sections`, `me`, `token_service` and `token_account` (default `$USER`). Board, section and user ids and the keychain names live only there.
+
+**Token.** Read with `security find-generic-password -a <account> -s <service> -w` (`FEEDR_SECURITY_BIN` overrides `security`). It goes to `curl` (`FEEDR_CURL_BIN` overrides it) on stdin as a `--config -` header line, never on the command line. Without `api` or `token_service`, or when the keychain lookup fails or is empty, nothing is fetched and nothing fails: the source's entries are removed and `sources.tickets` is `{"unverified": "no ticket-board config"}` or `{"unverified": "no token in the keychain"}`.
+
+**Unverified.** Evidence whose source is unverified reads `· ticket:1200 unverified: <why>` in `show`'s facts and on the card. A thread whose checkable evidence is all unverified is `unverified` too (as a thread with no evidence is): `show` says `unverified: nothing can check its evidence`, and its row reads `unverified · <reason>`.
+
+**State.** A `comment-for-me` fact forces **waiting on me** (`ticket-comment`, after `conflicted` in `reasons`; the row reads `ticket comment`), whatever the card's section. A card's section is its evidence state for stale rule 2: on a ready-to-close claim, a card not in a done section is unfinished: `says ready, ticket:1200 in In review` (with open PRs too, `says ready, N items not finished`). On the card and in `show`: `✓ ticket:1200 in Done`, `· ticket:1200 in In review`, `✗ ticket:1200 comment from <name>`.
 
 ### 10.9 Done gate, confirm and done ([#72](https://github.com/Adroz/herdr-feedr/issues/72))
 

@@ -633,3 +633,31 @@ fn groups_stay_by_state_whatever_the_priority() {
         Driver::threads(&board(), 46, 24).screen()
     );
 }
+
+#[test]
+fn a_card_only_thread_without_a_ticket_token_reads_unverified_by_its_card() {
+    let mut card = thread(
+        "board-card",
+        "Board card work",
+        ClaimedState::WaitingOnOthers,
+        120,
+    );
+    card.attach("ticket:1200".parse().unwrap(), ago(120), &agent());
+    let mut d = Driver::threads(&[card, bump_with_pr()], 46, 30);
+    let mut c = facts(&[("pr:acme/widgets#18", vec![open_pr(false)])], 1);
+    c.source_unverified("tickets", "no token in the keychain".into());
+    d.write_facts(&c);
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    let at = screen.iter().position(|l| l == "▌Board card work").unwrap();
+    assert!(screen[at + 1].starts_with("▌unverified · "), "{screen:#?}");
+
+    down(&mut d, 2);
+    enter(&mut d);
+    let shown = d.screen();
+    let f = shown.iter().position(|l| l == "Facts").unwrap();
+    assert_eq!(
+        shown[f + 1..f + 2],
+        ["· ticket:1200 unverified: no token in the key…".to_string()]
+    );
+}

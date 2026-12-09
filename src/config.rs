@@ -64,6 +64,9 @@ pub struct ThreadsConfig {
     /// `[threads.github]`: the GitHub facts source (SPEC §10.3).
     #[serde(default)]
     pub github: ThreadGithubConfig,
+    /// `[threads.tickets]`: the ticket-board facts source (SPEC §10.8).
+    #[serde(default)]
+    pub tickets: ThreadTicketsConfig,
     /// Where the threads panel goes: `"pane"` (its own pane, `feedr
     /// threads`) or `"stacked"` (above the feed in the feed sidebar).
     /// Read through [`ThreadsConfig::placement`] (SPEC §10.13).
@@ -81,6 +84,28 @@ pub struct ThreadGithubConfig {
     /// `changes-requested` or `conflicted`. Matched ignoring case.
     #[serde(default)]
     pub labels: std::collections::BTreeMap<String, LabelFact>,
+}
+
+/// The `[threads.tickets]` table (SPEC §10.8). Board, section and user
+/// ids and the keychain names live here only, never in the code.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadTicketsConfig {
+    /// The board's REST API base URL, such as
+    /// `https://board.example.com/api/1.0`.
+    pub api: Option<String>,
+    /// The board (project) id whose section a card counts in. Without it,
+    /// a card's first section counts.
+    pub project: Option<String>,
+    /// Sections that count as finished, by id or name (name ignoring case).
+    #[serde(default)]
+    pub done_sections: Vec<String>,
+    /// My user id on the board: a comment by anyone else after my newest
+    /// story on a card is a comment for me.
+    pub me: Option<String>,
+    /// The keychain service that holds the personal token.
+    pub token_service: Option<String>,
+    /// The keychain account; the default is `$USER`.
+    pub token_account: Option<String>,
 }
 
 /// A fact a label can stand for (`[threads.github.labels]`).

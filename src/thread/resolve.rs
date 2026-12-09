@@ -24,7 +24,7 @@ pub struct Context<'a> {
 pub const QUIET_WORKING_DAYS: i64 = 3;
 
 /// Why a state was forced to waiting on me (SPEC §10.3).
-#[allow(dead_code)] // TicketComment and the gate reasons land with their rules
+#[allow(dead_code)] // the gate reasons land with their rules
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
@@ -66,8 +66,8 @@ pub struct Resolved {
     pub state: ClaimedState,
     pub reasons: Vec<Reason>,
     pub stale: Vec<Stale>,
-    /// The thread has no evidence facts can check (no PR, ticket or
-    /// deploy), so nothing checks its report.
+    /// Nothing checks the thread's report: it has no PR, ticket or deploy,
+    /// or every one is unverified (its source can't pull, SPEC §10.8).
     pub unverified: bool,
 }
 
@@ -120,7 +120,7 @@ fn final_states(_: &Thread, _: &Context, out: &mut Resolved) -> Flow {
 /// says. Only facts on open PRs count. Also marks a thread with nothing to
 /// check as unverified.
 fn forced_by_facts(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
-    out.unverified = facts::checkable(t).next().is_none();
+    out.unverified = facts::checkable(t).all(|ev| ctx.facts.unverified(ev).is_some());
     for ev in facts::checkable(t) {
         let Some(entry) = ctx.facts.get(ev) else {
             continue;
@@ -138,6 +138,7 @@ fn forced_by_facts(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
                     ..
                 } => Reason::ChangesRequested,
                 Fact::Merge { conflicted: true } => Reason::Conflicted,
+                Fact::CommentForMe { .. } => Reason::TicketComment,
                 _ => continue,
             };
             if !out.reasons.contains(&reason) {
@@ -157,32 +158,40 @@ fn claimed(t: &Thread) -> Option<ClaimedState> {
     t.claim().map(|c| c.state)
 }
 
-/// Stale rule 2: the report says ready to close, but a PR is still open.
+/// Stale rule 2: the report says ready to close, but a PR is still open
+/// or a card is outside a done section.
 fn ready_but_unfinished(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
     if claimed(t) != Some(ClaimedState::ReadyToClose) {
         return Flow::Continue;
     }
-    let open: Vec<String> = facts::checkable(t)
-        .filter(|ev| {
-            ctx.facts
-                .get(ev)
-                .is_some_and(|e| e.pr_state() == Some(PrState::Open))
-        })
-        .map(|ev| match ev {
-            Evidence::Pr { number, .. } => format!("#{number}"),
-            other => other.to_string(),
-        })
-        .collect();
-    if !open.is_empty() {
-        let why = match open.as_slice() {
-            [one] => format!("says ready, PR {one} still open"),
-            many => format!("says ready, {} PRs still open", many.len()),
+    let mut open_prs = Vec::new();
+    let mut cards = Vec::new();
+    for ev in facts::checkable(t) {
+        let Some(entry) = ctx.facts.get(ev) else {
+            continue;
         };
-        out.stale.push(Stale {
-            rule: StaleRule::ReadyButUnfinished,
-            why,
-        });
+        if entry.pr_state() == Some(PrState::Open) {
+            if let Evidence::Pr { number, .. } = ev {
+                open_prs.push(format!("#{number}"));
+            }
+        }
+        for f in &entry.facts {
+            if let Fact::Section { name, done: false } = f {
+                cards.push(format!("{ev} in {name}"));
+            }
+        }
     }
+    let why = match (open_prs.as_slice(), cards.as_slice()) {
+        ([], []) => return Flow::Continue,
+        ([one], []) => format!("says ready, PR {one} still open"),
+        (many, []) => format!("says ready, {} PRs still open", many.len()),
+        ([], [one]) => format!("says ready, {one}"),
+        (p, c) => format!("says ready, {} items not finished", p.len() + c.len()),
+    };
+    out.stale.push(Stale {
+        rule: StaleRule::ReadyButUnfinished,
+        why,
+    });
     Flow::Continue
 }
 

@@ -1,0 +1,19 @@
+{
+  "data": {
+    "gid": "1200",
+    "name": "Add a retry to the widget upload",
+    "permalink_url": "https://board.example.com/0/900/1200",
+    "completed": false,
+    "modified_at": "2026-12-08T23:00:00.000Z",
+    "memberships": [
+      {
+        "project": { "gid": "800", "name": "Another board" },
+        "section": { "gid": "801", "name": "Backlog" }
+      },
+      {
+        "project": { "gid": "900", "name": "Widget board" },
+        "section": { "gid": "903", "name": "In review" }
+      }
+    ]
+  }
+}

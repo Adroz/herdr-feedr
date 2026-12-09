@@ -54,14 +54,11 @@ pub fn goto(t: &Thread, live: &Live, herdr: &mut dyn Herdr) -> Result<Went> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::thread::{Author, Evidence, Time};
+    use crate::thread::test_support::at;
+    use crate::thread::{Author, Evidence};
     use crate::tui::fake_socket::FakeHerdrSocket;
     use crate::tui::socket::{Herdr, UnixSocketClient};
     use serde_json::json;
-
-    fn at(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(&format!("2026-01-15T{s}:00+00:00")).unwrap()
-    }
 
     /// A thread with `claude:old` attached at 07:00 and `claude:new` at 08:00.
     fn thread() -> Thread {

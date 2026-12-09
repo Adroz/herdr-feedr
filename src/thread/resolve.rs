@@ -402,12 +402,9 @@ mod tests {
     use super::*;
     use crate::feed::AgentRef;
     use crate::thread::live::Live;
+    use crate::thread::test_support::{at, claude_agent, t};
     use crate::thread::{Author, Entry, Evidence};
     use crate::tui::socket::{AgentInfo, AgentStatus};
-
-    fn t(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap()
-    }
 
     #[test]
     fn working_days_skip_the_weekend() {
@@ -437,10 +434,6 @@ mod tests {
         );
     }
 
-    fn at(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(&format!("2026-01-15T{s}:00+00:00")).unwrap()
-    }
-
     fn session() -> AgentRef {
         AgentRef::parse("claude:abc").unwrap()
     }
@@ -467,12 +460,7 @@ mod tests {
     }
 
     fn agent(status: AgentStatus) -> AgentInfo {
-        AgentInfo {
-            pane_id: "w1:p7".into(),
-            kind: "claude".into(),
-            session_id: "abc".into(),
-            status,
-        }
+        claude_agent("w1:p7", "abc", status)
     }
 
     static NO_FACTS: std::sync::LazyLock<FactsCache> =

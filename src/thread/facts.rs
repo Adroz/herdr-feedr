@@ -432,10 +432,7 @@ fn short(ev: &Evidence) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn t(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap()
-    }
+    use crate::thread::test_support::t;
 
     fn entry(source: &str) -> FactEntry {
         FactEntry {

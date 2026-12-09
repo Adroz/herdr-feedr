@@ -18,6 +18,8 @@ pub mod priorities;
 pub mod puller;
 pub mod resolve;
 pub mod store;
+#[cfg(test)]
+pub mod test_support;
 pub mod tokens;
 pub mod watch;
 

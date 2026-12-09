@@ -55,10 +55,7 @@ pub fn span(d: chrono::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn t(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap()
-    }
+    use crate::thread::test_support::t;
 
     #[test]
     fn an_rfc3339_time_parses_with_its_offset() {

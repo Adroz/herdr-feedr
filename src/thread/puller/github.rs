@@ -243,17 +243,7 @@ fn pr_entry(n: &Value, now: Time, labels: &LabelMap) -> Option<(Evidence, FactEn
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn now() -> Time {
-        chrono::DateTime::parse_from_rfc3339("2026-12-09T10:00:00+11:00").unwrap()
-    }
-
-    fn fixture(name: &str) -> Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/thread/puller/fixtures")
-            .join(name);
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-    }
+    use crate::thread::test_support::{fixture, now};
 
     fn facts_of<'a>(entries: &'a [(Evidence, FactEntry)], ev: &str) -> &'a [Fact] {
         &entries

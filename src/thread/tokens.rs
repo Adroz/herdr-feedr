@@ -99,14 +99,11 @@ fn cap(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::feed::AgentRef;
+    use crate::thread::test_support::{at, claude_agent};
     use crate::thread::{Author, Entry, Evidence};
     use crate::tui::fake_socket::FakeHerdrSocket;
     use crate::tui::socket::{AgentInfo, AgentStatus, UnixSocketClient};
     use serde_json::json;
-
-    fn at(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(&format!("2026-01-15T{s}:00+00:00")).unwrap()
-    }
 
     fn thread(id: &str, sessions: &[&str], last: &str) -> Thread {
         let mut t = Thread::new(id.into(), id.into(), at("06:00"));
@@ -119,12 +116,7 @@ mod tests {
     }
 
     fn agent(pane: &str, session: &str) -> AgentInfo {
-        AgentInfo {
-            pane_id: pane.into(),
-            kind: "claude".into(),
-            session_id: session.into(),
-            status: AgentStatus::Working,
-        }
+        claude_agent(pane, session, AgentStatus::Working)
     }
 
     fn pairs(p: &PaneTokens) -> (String, Vec<String>) {

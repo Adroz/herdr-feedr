@@ -9,7 +9,7 @@
 
 use super::facts::{self, CiStatus, DeployResult, Fact, FactsCache, PrState, ReviewDecision};
 use super::gate;
-use super::live::{self, Live};
+use super::live::Live;
 use super::{ClaimedState, Entry, Evidence, LogEntry, Thread, Time};
 use serde::Serialize;
 
@@ -177,7 +177,7 @@ fn no_live_session(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
     let Some(claim) = t.claim().filter(|c| c.state == ClaimedState::AgentWorking) else {
         return Flow::Continue;
     };
-    let sessions = live::sessions(t);
+    let sessions = t.sessions();
     if sessions.iter().any(|s| live.working(s)) {
         return Flow::Continue;
     }

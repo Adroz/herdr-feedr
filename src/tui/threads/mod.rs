@@ -398,7 +398,7 @@ impl ThreadsPanel {
         shown.sort_by(|a, b| {
             rank(a.group)
                 .cmp(&rank(b.group))
-                .then(last_at(&b.thread).cmp(&last_at(&a.thread)))
+                .then(b.thread.last_at().cmp(&a.thread.last_at()))
                 .then(a.thread.id.cmp(&b.thread.id))
         });
         self.shown = shown;
@@ -686,10 +686,6 @@ pub fn pr_url(t: &Thread, facts: &FactsCache) -> Option<String> {
         Evidence::Pr { repo, number } => Some(format!("https://github.com/{repo}/pull/{number}")),
         _ => None,
     }
-}
-
-fn last_at(t: &Thread) -> Option<Time> {
-    t.entries().map(|s| s.at).max()
 }
 
 /// Route one terminal event to the app's threads panel.

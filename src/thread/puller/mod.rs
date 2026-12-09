@@ -36,9 +36,7 @@ pub const ARCHIVE_AFTER: chrono::TimeDelta = chrono::TimeDelta::days(14);
 /// response with GraphQL errors is returned as is (`gh` exits non-zero
 /// for those), so the source can say what failed.
 fn gh_graphql(query: &str, vars: &[Var]) -> Result<Value> {
-    let bin = std::env::var_os(GH_ENV)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "gh".into());
+    let bin = rest::bin(GH_ENV, "gh");
     let mut cmd = std::process::Command::new(&bin);
     cmd.args(["api", "graphql", "-f"])
         .arg(format!("query={query}"));

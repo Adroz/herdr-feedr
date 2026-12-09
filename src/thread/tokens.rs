@@ -3,7 +3,7 @@
 //! (`pane.report_metadata`), so herdr's own agent list can show and group
 //! by thread.
 
-use super::live::{self, Live};
+use super::live::Live;
 use super::{ClaimedState, Thread, Time};
 use crate::tui::socket::Herdr;
 use anyhow::Result;
@@ -37,11 +37,11 @@ pub fn plan(threads: &[(&Thread, ClaimedState)], live: &Live) -> Vec<PaneTokens>
         let owner = threads
             .iter()
             .filter(|(t, _)| {
-                live::sessions(t)
+                t.sessions()
                     .iter()
                     .any(|s| s.kind == agent.kind && s.id == agent.session_id)
             })
-            .max_by(|(a, _), (b, _)| last_at(a).cmp(&last_at(b)).then(b.id.cmp(&a.id)));
+            .max_by(|(a, _), (b, _)| a.last_at().cmp(&b.last_at()).then(b.id.cmp(&a.id)));
         if let Some((t, state)) = owner {
             out.push(PaneTokens {
                 pane_id: agent.pane_id.clone(),
@@ -93,10 +93,6 @@ pub fn push_from_cli(store: &super::store::Store, now: Time) {
         .map(|t| (t, super::resolve::resolve(t, &ctx).state))
         .collect();
     let _ = push(&mut herdr, &plan(&shown, &live));
-}
-
-fn last_at(t: &Thread) -> Option<Time> {
-    t.entries().map(|s| s.at).max()
 }
 
 fn cap(s: &str) -> String {

@@ -6,7 +6,7 @@
 //! cold knows none of them; the resolver then counts from the thread's
 //! newest report.
 
-use super::{Thread, Time};
+use super::Time;
 use crate::feed::AgentRef;
 use crate::tui::socket::{AgentInfo, AgentStatus, Herdr};
 use std::collections::HashMap;
@@ -72,22 +72,4 @@ impl Live {
         v.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
         v
     }
-}
-
-/// A thread's attached sessions, newest attached first.
-pub fn sessions(t: &Thread) -> Vec<AgentRef> {
-    let mut v: Vec<(usize, &super::Attached)> = t
-        .evidence
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| matches!(a.evidence, super::Evidence::Session(_)))
-        .collect();
-    // Later in the list wins a tie: it was attached after.
-    v.sort_by(|(i, a), (j, b)| b.attached_at.cmp(&a.attached_at).then(j.cmp(i)));
-    v.into_iter()
-        .filter_map(|(_, a)| match &a.evidence {
-            super::Evidence::Session(r) => Some(r.clone()),
-            _ => None,
-        })
-        .collect()
 }

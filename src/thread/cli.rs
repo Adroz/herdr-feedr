@@ -434,7 +434,9 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 })
                 .collect();
             // Newest activity first.
-            rows.sort_by(|(a, _, _), (b, _, _)| last_at(b).cmp(&last_at(a)).then(a.id.cmp(&b.id)));
+            rows.sort_by(|(a, _, _), (b, _, _)| {
+                b.last_at().cmp(&a.last_at()).then(a.id.cmp(&b.id))
+            });
             if json {
                 let all: Vec<Value> = rows.iter().map(|(t, a, _)| to_json(t, &ctx, *a)).collect();
                 println!("{}", serde_json::to_string_pretty(&all)?);
@@ -713,10 +715,6 @@ fn append_report(t: &mut Thread, r: Report, now: Time, author: &Author) {
             reason: None,
         },
     );
-}
-
-fn last_at(t: &Thread) -> Option<Time> {
-    t.entries().map(|s| s.at).max()
 }
 
 /// A thread as `show --json` and `list --json` print it. These field names

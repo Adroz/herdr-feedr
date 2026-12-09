@@ -109,7 +109,7 @@ impl Watcher {
     /// The thread's attached sessions, newest first, and the live panes
     /// herdr has for them, so the overseer knows where to prompt.
     fn add_sessions(&self, t: &Thread, v: &mut Value) {
-        let sessions = super::live::sessions(t);
+        let sessions = t.sessions();
         let mut agents: Vec<&AgentInfo> = self
             .agents
             .values()
@@ -138,7 +138,7 @@ impl Watcher {
         self.threads
             .iter()
             .filter(|t| {
-                super::live::sessions(t)
+                t.sessions()
                     .iter()
                     .any(|s| s.kind == a.kind && s.id == a.session_id)
             })

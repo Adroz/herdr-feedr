@@ -360,6 +360,29 @@ impl Thread {
         self.log.iter().filter_map(LogEntry::known)
     }
 
+    /// When the newest log entry was written.
+    pub fn last_at(&self) -> Option<Time> {
+        self.entries().map(|s| s.at).max()
+    }
+
+    /// The attached sessions, newest attached first.
+    pub fn sessions(&self) -> Vec<crate::feed::AgentRef> {
+        let mut v: Vec<(usize, &Attached)> = self
+            .evidence
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| matches!(a.evidence, Evidence::Session(_)))
+            .collect();
+        // Later in the list wins a tie: it was attached after.
+        v.sort_by(|(i, a), (j, b)| b.attached_at.cmp(&a.attached_at).then(j.cmp(i)));
+        v.into_iter()
+            .filter_map(|(_, a)| match &a.evidence {
+                Evidence::Session(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The claimed state from the newest report. Every thread is born with
     /// one, so `None` means a damaged file.
     pub fn claim(&self) -> Option<Claim> {

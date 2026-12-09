@@ -51,6 +51,7 @@ pub struct Response {
 /// can't show it. Fails when `curl` does (no answer); any HTTP status is
 /// returned for the source to read.
 pub fn get(url: &str, token: &str) -> Result<Response> {
+    let line = header_line(token)?;
     let curl = bin(CURL_ENV, "curl");
     let mut child = Command::new(&curl)
         .args(["-sS", "--max-time", "30", "-w", r"\n%{http_code}"])
@@ -61,9 +62,8 @@ pub fn get(url: &str, token: &str) -> Result<Response> {
         .spawn()
         .map_err(|e| anyhow!("cannot run {}: {e}", curl.to_string_lossy()))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
         // A curl that exits early closes the pipe; its output says why.
-        let _ = writeln!(stdin, "header = \"Authorization: Bearer {escaped}\"");
+        let _ = writeln!(stdin, "{line}");
     }
     let out = child.wait_with_output()?;
     if !out.status.success() {
@@ -82,4 +82,30 @@ pub fn get(url: &str, token: &str) -> Result<Response> {
         status,
         body: body.to_string(),
     })
+}
+
+/// The curl config line that sends `token` as a bearer header, quoted and
+/// escaped. A token with a control character (a line break would start a
+/// new config line, or a new HTTP header) is refused.
+fn header_line(token: &str) -> Result<String> {
+    if token.chars().any(char::is_control) {
+        bail!("the token holds a line break or other control character; fix it in the keychain");
+    }
+    let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("header = \"Authorization: Bearer {escaped}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_header_line_quotes_the_token_and_refuses_line_breaks() {
+        assert_eq!(
+            header_line(r#"a"b\c"#).unwrap(),
+            r#"header = "Authorization: Bearer a\"b\\c""#
+        );
+        assert!(header_line("abc\nurl = \"http://evil\"").is_err());
+        assert!(header_line("abc\r").is_err());
+    }
 }

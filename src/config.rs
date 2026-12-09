@@ -44,6 +44,17 @@ struct FileConfig {
     feed_path: Option<PathBuf>,
     #[serde(default)]
     sidebar: SidebarToml,
+    #[serde(default)]
+    threads: ThreadsConfig,
+}
+
+/// The `[threads]` table: settings for work threads (SPEC §10). Each thread
+/// feature adds its own optional key here, never to [`SidebarConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadsConfig {
+    /// Where thread files live. `FEEDR_THREADS_DIR` overrides it; the
+    /// default is `<config dir>/threads`.
+    pub dir: Option<PathBuf>,
 }
 
 pub fn default_config_dir() -> PathBuf {
@@ -98,6 +109,12 @@ pub fn load_sidebar_config(config_dir: &std::path::Path) -> SidebarConfig {
         auto_close: s.auto_close.unwrap_or(true),
         quit_herdr_when_last: s.quit_herdr_when_last.unwrap_or(true),
     }
+}
+
+pub fn load_threads_config(config_dir: &std::path::Path) -> ThreadsConfig {
+    let mut c = read_file_config(config_dir).threads;
+    c.dir = c.dir.filter(|p| !p.as_os_str().is_empty());
+    c
 }
 
 pub fn resolve_feed_path(
@@ -257,6 +274,23 @@ mod tests {
     fn a_zero_max_width_falls_back_to_the_default() {
         assert_eq!(sidebar_from("[sidebar]\nmax_width = 0\n").max_width, 46);
         assert_eq!(sidebar_from("[sidebar]\nmax_width = 1\n").max_width, 1);
+    }
+
+    #[test]
+    fn the_threads_table_is_read_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_threads_config(dir.path()), ThreadsConfig::default());
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[sidebar]\nside = \"right\"\n[threads]\ndir = \"/tmp/t\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_threads_config(dir.path()).dir,
+            Some(PathBuf::from("/tmp/t"))
+        );
+        std::fs::write(dir.path().join("config.toml"), "[threads]\ndir = \"\"\n").unwrap();
+        assert_eq!(load_threads_config(dir.path()).dir, None);
     }
 
     #[test]

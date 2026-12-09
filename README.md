@@ -98,6 +98,8 @@ or run `feedr threads` in any pane. Each thread takes two lines: its goal, then 
 | `Esc` | Leave the recall card |
 | `r` | Re-pull the thread's PRs from GitHub now (`feedr thread pull <id>`) |
 | `o` | Open the thread's PR in the browser |
+| `a` | On unclaimed evidence: pick a thread to attach it to (`feedr thread attach <id> <evidence>`) |
+| `d` | On unclaimed evidence: dismiss it until something new happens on it (`feedr thread dismiss <evidence>`) |
 | `q` | Quit |
 
 The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report, its pulled facts and sessions. The rest of the key map (`g`, `a`, `d`, `p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread or the facts change.

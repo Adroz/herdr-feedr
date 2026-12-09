@@ -14,6 +14,7 @@ mod tests;
 
 use crate::config::SidebarConfig;
 use crate::thread::facts::FactsCache;
+use crate::thread::matching::{self, IgnoreList, Owners, Unclaimed};
 use crate::thread::priorities::Priorities;
 use crate::thread::resolve::{self, Context, Resolved};
 use crate::thread::store::Store;
@@ -32,7 +33,7 @@ pub enum Group {
     WaitingOnOthers,
     AgentWorking,
     Parked,
-    /// Evidence no thread owns (SPEC §10.6). Empty until that lands.
+    /// Evidence no thread owns (SPEC §10.6).
     Unclaimed,
 }
 
@@ -113,19 +114,19 @@ pub fn built(a: ThreadAction) -> bool {
     match a {
         Up | Down | NextGroup | Open | Back | Quit => true,
         Repull | OpenPr => true,
-        Goto | Attach | Dismiss | Prompt | StartSession | Refresh => false,
+        Attach | Dismiss => true,
+        Goto | Prompt | StartSession | Refresh => false,
     }
 }
 
 /// The card's key hints, in the order they are shown: only built keys.
+/// `a` and `d` act on unclaimed evidence, not threads: [`UNCLAIMED_HINT`].
 pub fn hints() -> Vec<&'static str> {
     use ThreadAction::*;
     [
         (Goto, "g go to session"),
         (Repull, "r re-pull"),
         (OpenPr, "o open PR"),
-        (Attach, "a attach"),
-        (Dismiss, "d dismiss"),
         (Prompt, "p prompt"),
         (StartSession, "s start session"),
         (Refresh, "R refresh"),
@@ -170,11 +171,25 @@ pub struct Shown {
     pub group: Group,
 }
 
-/// One line of the list: a group header or a thread (index into `shown`).
+/// The hint under the open Unclaimed group.
+pub const UNCLAIMED_HINT: &str = "a attach · d dismiss";
+
+/// One line of the list: a group header, a thread (index into `shown`) or
+/// a piece of unclaimed evidence (index into `unclaimed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     Header(Group),
     Thread(usize),
+    Evidence(usize),
+}
+
+/// `a`'s thread picker: the evidence to attach, and the open threads to
+/// attach it to (ids, in list order).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picker {
+    pub evidence: Evidence,
+    pub choices: Vec<String>,
+    pub sel: usize,
 }
 
 /// What the cursor is on, kept by identity so a reload doesn't move it.
@@ -182,6 +197,7 @@ pub enum Row {
 enum Cursor {
     Header(Group),
     Thread(String),
+    Evidence(Evidence),
 }
 
 pub struct ThreadsPanel {
@@ -205,6 +221,11 @@ pub struct ThreadsPanel {
     dirty: bool,
     /// The puller's facts cache, read with the threads (SPEC §10.3).
     pub facts: FactsCache,
+    /// Evidence in the facts no thread owns and no dismissal hides
+    /// (SPEC §10.6), newest activity first.
+    pub unclaimed: Vec<Unclaimed>,
+    /// `a`'s thread picker, when open.
+    pub picker: Option<Picker>,
     runner: Box<dyn runner::ThreadRunner>,
 }
 
@@ -226,6 +247,8 @@ impl ThreadsPanel {
             priorities: Priorities::default(),
             dirty: true,
             facts: FactsCache::default(),
+            unclaimed: Vec::new(),
+            picker: None,
             runner: Box::new(runner::ProcessRunner),
         }
     }
@@ -269,6 +292,7 @@ impl ThreadsPanel {
                 FactsCache::default()
             }
         };
+        self.unclaimed = self.load_unclaimed(&threads);
         let ctx = Context {
             now,
             facts: &self.facts,
@@ -302,26 +326,51 @@ impl ThreadsPanel {
         self.clamp_cursor();
     }
 
+    /// The unclaimed evidence: the facts minus what any thread, live or
+    /// archived, owns and what the ignore list hides. A file that doesn't
+    /// read is reported and leaves the group empty.
+    fn load_unclaimed(&mut self, live: &[Thread]) -> Vec<Unclaimed> {
+        let found = (|| -> anyhow::Result<Vec<Unclaimed>> {
+            let (mut all, _) = self.store.load_archived()?;
+            all.extend(live.iter().cloned());
+            let ignored = IgnoreList::load(self.store.dir())?;
+            let owners = Owners::of(&all, &self.facts);
+            Ok(matching::unclaimed(&owners, &self.facts, &ignored))
+        })();
+        found.unwrap_or_else(|e| {
+            self.error = Some(format!("{e:#}"));
+            Vec::new()
+        })
+    }
+
     /// The list's rows: each non-empty group's header, then its threads
-    /// unless the group is collapsed.
+    /// (or, for Unclaimed, its evidence) unless the group is collapsed.
     pub fn rows(&self) -> Vec<Row> {
         let mut out = Vec::new();
         for g in Group::ORDER {
-            let members: Vec<usize> = (0..self.shown.len())
-                .filter(|&i| self.shown[i].group == g)
-                .collect();
+            let members: Vec<Row> = if g == Group::Unclaimed {
+                (0..self.unclaimed.len()).map(Row::Evidence).collect()
+            } else {
+                (0..self.shown.len())
+                    .filter(|&i| self.shown[i].group == g)
+                    .map(Row::Thread)
+                    .collect()
+            };
             if members.is_empty() {
                 continue;
             }
             out.push(Row::Header(g));
             if !self.collapsed.contains(&g) {
-                out.extend(members.into_iter().map(Row::Thread));
+                out.extend(members);
             }
         }
         out
     }
 
     pub fn count(&self, g: Group) -> usize {
+        if g == Group::Unclaimed {
+            return self.unclaimed.len();
+        }
         self.shown.iter().filter(|s| s.group == g).count()
     }
 
@@ -341,6 +390,7 @@ impl ThreadsPanel {
         match r {
             Row::Header(g) => Cursor::Header(g),
             Row::Thread(i) => Cursor::Thread(self.shown[i].thread.id.clone()),
+            Row::Evidence(i) => Cursor::Evidence(self.unclaimed[i].evidence.clone()),
         }
     }
 
@@ -360,6 +410,9 @@ impl ThreadsPanel {
                     .iter()
                     .find(|s| &s.thread.id == id)
                     .map(|s| Cursor::Header(s.group)),
+                Some(Cursor::Evidence(_)) if !self.unclaimed.is_empty() => {
+                    Some(Cursor::Header(Group::Unclaimed))
+                }
                 _ => None,
             };
             self.cursor = fallback.or_else(|| rows.first().map(|r| self.cursor_of(*r)));
@@ -379,8 +432,16 @@ impl ThreadsPanel {
         if !built(a) {
             return false;
         }
+        if self.picker.is_some() {
+            self.apply_picker(a);
+            return true;
+        }
         if matches!(a, ThreadAction::Repull | ThreadAction::OpenPr) {
             self.run_on_thread(a);
+            return true;
+        }
+        if matches!(a, ThreadAction::Attach | ThreadAction::Dismiss) {
+            self.run_on_evidence(a);
             return true;
         }
         let rows = self.rows();
@@ -429,7 +490,7 @@ impl ThreadsPanel {
                     self.card = Some(self.shown[i].thread.id.clone());
                     self.card_scroll = 0;
                 }
-                None => {}
+                Some(Row::Evidence(_)) | None => {}
             },
             _ => {}
         }
@@ -445,7 +506,7 @@ impl ThreadsPanel {
         }
         match self.rows().get(self.selected()?)? {
             Row::Thread(i) => self.shown.get(*i),
-            Row::Header(_) => None,
+            Row::Header(_) | Row::Evidence(_) => None,
         }
     }
 
@@ -463,6 +524,60 @@ impl ThreadsPanel {
             }
             _ => {}
         }
+    }
+}
+
+impl ThreadsPanel {
+    /// `d`: `feedr thread dismiss <evidence>`. `a`: open the thread
+    /// picker. Both only on an unclaimed row of the list.
+    fn run_on_evidence(&mut self, a: ThreadAction) {
+        if self.card.is_some() {
+            return;
+        }
+        let rows = self.rows();
+        let Some(Row::Evidence(i)) = self.selected().map(|i| rows[i]) else {
+            return;
+        };
+        let ev = self.unclaimed[i].evidence.clone();
+        match a {
+            ThreadAction::Dismiss => self.runner.feedr(&["thread", "dismiss", &ev.to_string()]),
+            ThreadAction::Attach => {
+                let choices: Vec<String> = self.shown.iter().map(|s| s.thread.id.clone()).collect();
+                if !choices.is_empty() {
+                    self.picker = Some(Picker {
+                        evidence: ev,
+                        choices,
+                        sel: 0,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Keys while the picker is open: move, Enter attaches with `feedr
+    /// thread attach <id> <evidence>`, Esc cancels.
+    fn apply_picker(&mut self, a: ThreadAction) {
+        let Some(p) = self.picker.as_mut() else {
+            return;
+        };
+        match a {
+            ThreadAction::Up => p.sel = p.sel.saturating_sub(1),
+            ThreadAction::Down => p.sel = (p.sel + 1).min(p.choices.len().saturating_sub(1)),
+            ThreadAction::Back => self.picker = None,
+            ThreadAction::Open => {
+                let p = self.picker.take().expect("picker is open");
+                let ev = p.evidence.to_string();
+                self.runner
+                    .feedr(&["thread", "attach", &p.choices[p.sel], &ev]);
+            }
+            _ => {}
+        }
+    }
+
+    /// The listed thread with id `id`.
+    pub fn shown_by_id(&self, id: &str) -> Option<&Shown> {
+        self.shown.iter().find(|s| s.thread.id == id)
     }
 }
 

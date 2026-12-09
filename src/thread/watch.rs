@@ -123,7 +123,7 @@ impl Watcher {
                 json!({
                     "session": a.session().to_string(),
                     "pane_id": a.pane_id,
-                    "status": status_str(a.status),
+                    "status": a.status.as_str(),
                 })
             })
             .collect();
@@ -143,8 +143,8 @@ impl Watcher {
             "event": "agent_status",
             "pane_id": a.pane_id,
             "session": a.session().to_string(),
-            "status": status_str(a.status),
-            "previous": previous.map(status_str),
+            "status": a.status.as_str(),
+            "previous": previous.map(AgentStatus::as_str),
             "threads": self.threads_of(a),
         })
     }
@@ -201,16 +201,6 @@ impl Watcher {
         let ev = self.status_event(&a, Some(previous));
         self.agents.insert(pane_id.to_string(), a);
         vec![ev]
-    }
-}
-
-fn status_str(s: AgentStatus) -> &'static str {
-    match s {
-        AgentStatus::Idle => "idle",
-        AgentStatus::Working => "working",
-        AgentStatus::Blocked => "blocked",
-        AgentStatus::Done => "done",
-        AgentStatus::Unknown => "unknown",
     }
 }
 

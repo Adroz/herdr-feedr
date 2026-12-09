@@ -83,17 +83,7 @@ fn said(s: &Shown) -> (String, bool) {
     let said = claim
         .and_then(|c| c.waiting_on.clone())
         .or_else(|| claim.and_then(|c| c.park_reason.clone()));
-    let text = said.unwrap_or_else(|| {
-        match s.resolved.state {
-            ClaimedState::WaitingOnMe => "needs you",
-            ClaimedState::WaitingOnOthers => "waiting",
-            ClaimedState::AgentWorking => "working",
-            ClaimedState::ReadyToClose => "ready to close",
-            ClaimedState::Parked => "parked",
-            ClaimedState::Done => "done",
-        }
-        .to_string()
-    });
+    let text = said.unwrap_or_else(|| s.resolved.state.label().to_string());
     (text, false)
 }
 

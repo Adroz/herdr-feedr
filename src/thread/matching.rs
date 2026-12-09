@@ -191,6 +191,23 @@ impl Owners {
     }
 }
 
+/// Set each thread's [`Thread::joined`]: the evidence it owns by branch or
+/// join, in evidence order. `all` is every thread, live and archived, as
+/// ownership is worked out across them.
+pub fn fill_joined(threads: &mut [Thread], all: &[Thread], facts: &FactsCache) {
+    let owners = Owners::of(all, facts);
+    for t in threads {
+        let mut joined: Vec<Evidence> = owners
+            .by_ev
+            .iter()
+            .filter(|(_, (id, via))| *id == t.id && *via != Via::Attached)
+            .map(|(ev, _)| ev.clone())
+            .collect();
+        joined.sort_by_key(|e| e.to_string());
+        t.joined = joined;
+    }
+}
+
 /// Whether `ev` has one owner: PRs, tickets and deploys, not sessions.
 pub fn ownable(ev: &Evidence) -> bool {
     !matches!(ev, Evidence::Session(_))

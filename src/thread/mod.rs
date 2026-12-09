@@ -314,6 +314,10 @@ pub struct Thread {
     pub scratch_dir: Option<PathBuf>,
     #[serde(default)]
     pub evidence: Vec<Attached>,
+    /// Evidence the thread owns by its branch or by a join (SPEC §10.6),
+    /// worked out from the facts by [`matching::fill_joined`]; never stored.
+    #[serde(skip)]
+    pub joined: Vec<Evidence>,
     /// Fields a newer feedr wrote that this one doesn't know: kept as is.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -346,6 +350,7 @@ impl Thread {
             priority: None,
             scratch_dir: None,
             evidence: Vec::new(),
+            joined: Vec::new(),
             extra: Default::default(),
             log: Vec::new(),
         }

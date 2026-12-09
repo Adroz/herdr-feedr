@@ -74,12 +74,15 @@ pub fn push_from_cli(store: &super::store::Store, now: Time) {
     let Some(live) = Live::query(&mut herdr, now) else {
         return;
     };
-    let Ok(threads) = store.list_live() else {
+    let Ok(mut threads) = store.list_live() else {
         return;
     };
     // The shown state includes what facts force; a cache that doesn't
     // read counts as empty here, as the tokens are best effort.
     let facts = super::facts::FactsCache::load(store.dir()).unwrap_or_default();
+    if let Ok(all) = store.list_all() {
+        super::matching::fill_joined(&mut threads, &all, &facts);
+    }
     let ctx = super::resolve::Context {
         now,
         facts: &facts,

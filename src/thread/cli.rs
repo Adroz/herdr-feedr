@@ -360,9 +360,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Show { id, json } => {
-            let t = store.load(&id)?;
+            let mut t = store.load(&id)?;
             let archived = store.is_archived(&id);
             let facts = load_facts(&store);
+            matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, &facts);
             let ctx = context(&facts)?;
             if json {
                 println!(
@@ -402,6 +403,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                     eprintln!("feedr: warning: skipping archived thread {id}: {e:#}");
                 }
                 threads.extend(old.into_iter().map(|t| (t, true)));
+            }
+            let all = store.list_all()?;
+            for (t, _) in &mut threads {
+                matching::fill_joined(std::slice::from_mut(t), &all, &facts);
             }
             let mut rows: Vec<(Thread, bool, resolve::Resolved)> = threads
                 .into_iter()

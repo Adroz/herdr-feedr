@@ -357,7 +357,7 @@ impl ThreadsPanel {
     /// Re-read every live thread and resolve its state at `now`. A read
     /// error keeps what was shown and reports it.
     pub fn reload(&mut self, now: Time) {
-        let (threads, skipped) = match self.store.load_live() {
+        let (mut threads, skipped) = match self.store.load_live() {
             Ok(x) => x,
             Err(e) => {
                 self.error = Some(format!("{e:#}"));
@@ -374,7 +374,7 @@ impl ThreadsPanel {
                 FactsCache::default()
             }
         };
-        self.unclaimed = self.load_unclaimed(&threads);
+        self.unclaimed = self.load_unclaimed(&mut threads);
         self.resolved_at = Some(now);
         let ctx = Context {
             now,
@@ -413,10 +413,13 @@ impl ThreadsPanel {
     /// The unclaimed evidence: the facts minus what any thread, live or
     /// archived, owns and what the ignore list hides. A file that doesn't
     /// read is reported and leaves the group empty.
-    fn load_unclaimed(&mut self, live: &[Thread]) -> Vec<Unclaimed> {
+    /// Also fills each live thread's [`Thread::joined`] from the same
+    /// ownership.
+    fn load_unclaimed(&mut self, live: &mut [Thread]) -> Vec<Unclaimed> {
         let found = (|| -> anyhow::Result<Vec<Unclaimed>> {
             let (mut all, _) = self.store.load_archived()?;
             all.extend(live.iter().cloned());
+            matching::fill_joined(live, &all, &self.facts);
             let ignored = IgnoreList::load(self.store.dir())?;
             let owners = Owners::of(&all, &self.facts);
             Ok(matching::unclaimed(&owners, &self.facts, &ignored))
@@ -665,14 +668,16 @@ impl ThreadsPanel {
     }
 }
 
-/// The URL of the thread's newest attached PR: the facts' URL when pulled,
-/// else the GitHub URL its evidence spells.
+/// The URL of the thread's newest attached PR, else of a PR it owns by
+/// branch or join: the facts' URL when pulled, else the GitHub URL its
+/// evidence spells.
 pub fn pr_url(t: &Thread, facts: &FactsCache) -> Option<String> {
     let ev = t
         .evidence
         .iter()
         .rev()
         .map(|a| &a.evidence)
+        .chain(t.joined.iter())
         .find(|e| matches!(e, Evidence::Pr { .. }))?;
     if let Some(url) = facts.get(ev).and_then(|e| e.url.clone()) {
         return Some(url);

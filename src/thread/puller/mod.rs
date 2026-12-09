@@ -128,11 +128,11 @@ pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
     if store.is_archived(id) {
         bail!("thread {id} is archived; archived threads are not pulled");
     }
-    let t = store.load(id)?;
-    let prs: Vec<(&str, u64)> = t
-        .evidence
-        .iter()
-        .filter_map(|a| match &a.evidence {
+    let mut t = store.load(id)?;
+    let facts = FactsCache::load(store.dir())?;
+    super::matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, &facts);
+    let prs: Vec<(&str, u64)> = super::facts::checkable(&t)
+        .filter_map(|ev| match ev {
             Evidence::Pr { repo, number } => Some((repo.as_str(), *number)),
             _ => None,
         })

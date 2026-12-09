@@ -1016,6 +1016,42 @@ fn a_branch_a_thread_names_takes_the_pr_out_of_unclaimed() {
 }
 
 #[test]
+fn a_pr_a_thread_owns_by_its_branch_forces_its_state_and_o_opens_it() {
+    let mut t = thread(
+        "rename-keys",
+        "Rename config keys",
+        ClaimedState::WaitingOnOthers,
+        30,
+    );
+    waiting_on(&mut t, "reviewer");
+    t.tags = vec!["branch:rename-keys".into()];
+    let mut d = Driver::threads(&[t], 46, 24);
+    let mut c = with_unclaimed(&[]);
+    c.entries
+        .get_mut("pr:acme/gadgets#31")
+        .unwrap()
+        .facts
+        .push(Fact::Merge { conflicted: true });
+    d.write_facts(&c);
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    assert_eq!(screen[2], "▾ Needs you 1", "{screen:#?}");
+    assert_eq!(screen[4], "▌conflicted                                30m");
+    down(&mut d, 1);
+    d.key(KeyCode::Char('o'), KeyModifiers::NONE);
+    assert_eq!(
+        d.thread_runs(),
+        ["open https://github.com/acme/gadgets/pull/31"]
+    );
+    enter(&mut d);
+    assert!(
+        d.screen().contains(&"✗ conflicted".to_string()),
+        "{:#?}",
+        d.screen()
+    );
+}
+
+#[test]
 fn d_dismisses_the_evidence_under_the_cursor() {
     let mut d = unclaimed_open(46, 24);
     down(&mut d, 1);

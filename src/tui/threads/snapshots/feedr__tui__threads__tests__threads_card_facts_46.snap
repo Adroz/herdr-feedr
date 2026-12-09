@@ -1,0 +1,20 @@
+---
+source: src/tui/threads/tests.rs
+expression: "d.screen().join(\"\\n\")"
+---
+← Esc back
+
+bump-parser
+Needs you · 1h
+CI red · conflicted
+Goal
+Bump the parser dependency
+Last report
+1h ago by claude:0198f3ab
+Facts · 3m old
+· PR #18 open
+✗ CI red
+· review asked of @octo-reviewer
+✗ conflicted
+
+g go to session · r re-pull · o open PR

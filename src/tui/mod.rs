@@ -15,9 +15,11 @@ pub mod modal;
 mod reload_tests;
 pub mod selection;
 pub mod socket;
+pub mod stack;
 #[cfg(test)]
 pub mod test_util;
 pub mod theme;
+pub mod threads;
 pub mod view;
 pub mod viewer;
 pub mod watch;
@@ -58,6 +60,11 @@ pub enum AppEvent {
     /// replaced stream's unread frames, a reconnect gap) may be lost.
     Subscribed,
     SocketDown,
+    /// A thread file changed (SPEC §10.2). Coalesced: the threads panel
+    /// reloads at most once per loop step.
+    ThreadsChanged,
+    /// The facts cache changed (SPEC §10.3). Handled as `ThreadsChanged`.
+    FactsChanged,
 }
 
 /// Carried-forward acceptance criterion (Tasks 1-2 review): a feed that
@@ -85,12 +92,30 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let _watcher = watch::spawn(&feed_path, tx.clone())
         .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", feed_path.display()))?;
+    // The threads panel can be stacked above the feed (SPEC §10.13). It
+    // reads and watches the threads dir only once it is first shown.
+    let store = crate::thread::store::Store::from_env();
     socket::spawn_event_thread(socket::socket_path_from_env(), tx.clone());
     let mut app = App::new(
         feed_path,
         cfg,
         Box::new(socket::UnixSocketClient::from_env()),
     );
+    let config_dir = crate::config::default_config_dir();
+    let placement = crate::config::load_threads_config(&config_dir).placement();
+    let mut panel = threads::ThreadsPanel::new(store).deferred(tx.clone());
+    panel.priorities_path = crate::thread::priorities::configured_path();
+    app.threads = Some(panel);
+    app.stack = Some(stack::Stack::load(
+        placement == crate::config::Placement::Stacked,
+        config_dir.join(stack::STATE_FILE),
+    ));
+    run_app(app, rx, dock::PANE_TITLE_MARKER)
+}
+
+/// Run `app` in this terminal until it quits, with `title` as the pane's
+/// terminal title (how dock, revive and auto-close find feedr panes).
+pub fn run_app(mut app: App, rx: mpsc::Receiver<AppEvent>, title: &'static str) -> Result<()> {
     app.reload();
     // Seed initial agent statuses synchronously (via the same Herdr trait
     // the rest of the app uses) so glyphs aren't blank for the ~seconds it
@@ -102,7 +127,7 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     }
 
     let mut terminal = ratatui::init();
-    let _ = reinit_terminal_commands(&mut std::io::stdout());
+    let _ = reinit_terminal_commands_titled(&mut std::io::stdout(), title);
     let res = event_loop(&mut terminal, &mut app, &rx, &mut CrosstermHost);
     let _ = teardown_terminal_commands(&mut std::io::stdout());
     ratatui::restore();
@@ -117,8 +142,17 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
 /// Both startup (`run`) and every editor-resume go through this one helper,
 /// so the two paths can't drift out of sync again.
 fn reinit_terminal_commands<W: std::io::Write>(w: &mut W) -> std::io::Result<()> {
+    reinit_terminal_commands_titled(w, dock::PANE_TITLE_MARKER)
+}
+
+/// As `reinit_terminal_commands`, with `title` in place of the feed
+/// sidebar's marker (the threads pane sets its own).
+fn reinit_terminal_commands_titled<W: std::io::Write>(
+    w: &mut W,
+    title: &str,
+) -> std::io::Result<()> {
     crossterm::execute!(w, EnableMouseCapture, EnableBracketedPaste)?;
-    crossterm::execute!(w, crossterm::terminal::SetTitle(dock::PANE_TITLE_MARKER))?;
+    crossterm::execute!(w, crossterm::terminal::SetTitle(title))?;
     Ok(())
 }
 
@@ -208,6 +242,21 @@ pub enum Flow {
 /// pushed herdr events and clock-driven work still get serviced).
 const POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// Start the threads panel once it is shown (stacked and shown, or the
+/// threads pane), then reload it if a file changed and push pane tokens.
+fn refresh_threads(app: &mut App) {
+    let shown = app.stack.as_ref().is_none_or(|s| s.shown);
+    let Some(panel) = app.threads.as_mut() else {
+        return;
+    };
+    if shown {
+        panel.start();
+    }
+    let now = app.clock.wall();
+    panel.reload_if_dirty(now);
+    panel.sync_tokens(app.herdr.as_mut(), now);
+}
+
 /// One turn of the sidebar's event loop: apply pushed events (reloading at
 /// most once), run a requested editor, handle at most one terminal event,
 /// then redraw. The real run loop and the headless test driver both call
@@ -234,20 +283,32 @@ where
         }
         app.reload(); // editor's save wins (spec §6, accepted for v1)
     }
+    refresh_threads(app);
     if let Some(ev) = host.next_event(POLL_TIMEOUT)? {
         let size = terminal.size()?;
         if app.modal_active() {
             app.handle_modal_event(ev, (size.width, size.height));
-        } else if let Some(action) = input::translate(&ev, app, (size.width, size.height)) {
-            app.apply(action);
+        } else {
+            stack::handle_event(
+                app,
+                &ev,
+                ratatui::layout::Rect::new(0, 0, size.width, size.height),
+            );
         }
     }
-    terminal.draw(|f| view::draw(f, app))?;
+    // Again, so a panel `t` just showed is read before it is drawn.
+    refresh_threads(app);
+    terminal.draw(|f| draw(f, app))?;
     Ok(if app.should_quit {
         Flow::Exit
     } else {
         Flow::Continue
     })
+}
+
+/// Draw the feed, the threads panel, or both stacked (`stack::draw`).
+fn draw(f: &mut ratatui::Frame, app: &mut App) {
+    stack::draw(f, app);
 }
 
 fn event_loop<B, H>(
@@ -261,7 +322,7 @@ where
     B::Error: Send + Sync + 'static,
     H: Host<B>,
 {
-    terminal.draw(|f| view::draw(f, app))?;
+    terminal.draw(|f| draw(f, app))?;
     while step(terminal, app, rx, host)? == Flow::Continue {}
     Ok(())
 }

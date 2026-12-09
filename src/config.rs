@@ -44,6 +44,155 @@ struct FileConfig {
     feed_path: Option<PathBuf>,
     #[serde(default)]
     sidebar: SidebarToml,
+    #[serde(default)]
+    threads: ThreadsConfig,
+}
+
+/// The `[threads]` table: settings for work threads (SPEC §10). Each thread
+/// feature adds its own optional key here, never to [`SidebarConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadsConfig {
+    /// Where thread files live. `FEEDR_THREADS_DIR` overrides it; the
+    /// default is `<config dir>/threads`.
+    pub dir: Option<PathBuf>,
+    /// The human's priorities list, a markdown checklist whose items may
+    /// start with a `{slug}` (SPEC §10.11). Threads only read it.
+    pub priorities_path: Option<PathBuf>,
+    /// `[threads.hooks]`: the Claude Code hooks (SPEC §10.5).
+    #[serde(default)]
+    pub hooks: ThreadHooksConfig,
+    /// `[threads.github]`: the GitHub facts source (SPEC §10.3).
+    #[serde(default)]
+    pub github: ThreadGithubConfig,
+    /// `[threads.tickets]`: the ticket-board facts source (SPEC §10.8).
+    #[serde(default)]
+    pub tickets: ThreadTicketsConfig,
+    /// `[threads.ci]`: the CI facts source (SPEC §10.7).
+    #[serde(default)]
+    pub ci: ThreadCiConfig,
+    /// Where the threads panel goes: `"pane"` (its own pane, `feedr
+    /// threads`) or `"stacked"` (above the feed in the feed sidebar).
+    /// Read through [`ThreadsConfig::placement`] (SPEC §10.13).
+    pub placement: Option<String>,
+    /// Where the overseer queues retro findings (SPEC §10.10); the default
+    /// is `findings.md` in the threads dir.
+    pub findings_queue: Option<PathBuf>,
+}
+
+/// The `[threads.github]` table (SPEC §10.3).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadGithubConfig {
+    /// Search terms added to `is:pr is:open author:@me`, such as
+    /// `org:<work org>`.
+    pub search: Option<String>,
+    /// Labels that stand for a fact, for repos whose review decision or
+    /// merge state GitHub leaves empty: label name → `ci-red`,
+    /// `changes-requested` or `conflicted`. Matched ignoring case.
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, LabelFact>,
+}
+
+/// The `[threads.tickets]` table (SPEC §10.8). Board, section and user
+/// ids and the keychain names live here only, never in the code.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadTicketsConfig {
+    /// The board's REST API base URL, such as
+    /// `https://board.example.com/api/1.0`.
+    pub api: Option<String>,
+    /// The board (project) id whose section a card counts in. Without it,
+    /// a card's first section counts.
+    pub project: Option<String>,
+    /// Sections that count as finished, by id or name (name ignoring case).
+    #[serde(default)]
+    pub done_sections: Vec<String>,
+    /// My user id on the board: a comment by anyone else after my newest
+    /// story on a card is a comment for me.
+    pub me: Option<String>,
+    /// The keychain service that holds the personal token.
+    pub token_service: Option<String>,
+    /// The keychain account; the default is `$USER`.
+    pub token_account: Option<String>,
+}
+
+/// The `[threads.ci]` table (SPEC §10.7). Every name in it (the API
+/// address, pipelines, keys, the keychain service) is the user's own.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadCiConfig {
+    /// The REST address of the CI org's pipelines: builds are listed from
+    /// `<api>/pipelines/<pipeline>/builds`. Without it the source is off.
+    pub api: Option<String>,
+    /// The keychain service that holds the CI token.
+    pub token_service: Option<String>,
+    /// My user id in CI: builds I started name it as their creator or in
+    /// their `started_by_key` meta-data.
+    pub me: Option<String>,
+    /// The pipelines whose builds the puller lists.
+    #[serde(default)]
+    pub pipelines: Vec<String>,
+    /// The meta-data key that names who started a build a bot ran for
+    /// someone.
+    pub started_by_key: Option<String>,
+    /// The meta-data key that holds the URL of the PR a build opened.
+    pub pr_key: Option<String>,
+    /// `[threads.ci.deploy]`: which builds are deploys.
+    #[serde(default)]
+    pub deploy: CiDeployConfig,
+}
+
+/// The `[threads.ci.deploy]` table: a build is a deploy when any of these
+/// match it (SPEC §10.7).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct CiDeployConfig {
+    /// Pipelines whose every build is a deploy.
+    #[serde(default)]
+    pub pipelines: Vec<String>,
+    /// A build whose message starts with this is a deploy.
+    pub message_prefix: Option<String>,
+    /// A build whose environment has this variable is a deploy; its value
+    /// is the deployed item's name.
+    pub item_env: Option<String>,
+}
+
+/// A fact a label can stand for (`[threads.github.labels]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LabelFact {
+    CiRed,
+    ChangesRequested,
+    Conflicted,
+}
+
+/// Where the threads panel goes (SPEC §10.13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Its own pane (`feedr threads`); the feed sidebar starts with the
+    /// feed alone.
+    Pane,
+    /// Above the feed in the feed sidebar pane.
+    Stacked,
+}
+
+impl ThreadsConfig {
+    pub fn placement(&self) -> Placement {
+        match self.placement.as_deref() {
+            None | Some("pane") => Placement::Pane,
+            Some("stacked") => Placement::Stacked,
+            Some(other) => {
+                eprintln!(
+                    "feedr: warning: threads.placement \"{other}\" is not pane/stacked; using pane"
+                );
+                Placement::Pane
+            }
+        }
+    }
+}
+
+/// The `[threads.hooks]` table (SPEC §10.5).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadHooksConfig {
+    /// Commands the Stop hook counts as outward actions, as word patterns
+    /// (`"git push"`). Setting it replaces the defaults.
+    pub outward_actions: Option<Vec<String>>,
 }
 
 pub fn default_config_dir() -> PathBuf {
@@ -98,6 +247,14 @@ pub fn load_sidebar_config(config_dir: &std::path::Path) -> SidebarConfig {
         auto_close: s.auto_close.unwrap_or(true),
         quit_herdr_when_last: s.quit_herdr_when_last.unwrap_or(true),
     }
+}
+
+pub fn load_threads_config(config_dir: &std::path::Path) -> ThreadsConfig {
+    let mut c = read_file_config(config_dir).threads;
+    c.dir = c.dir.filter(|p| !p.as_os_str().is_empty());
+    c.priorities_path = c.priorities_path.filter(|p| !p.as_os_str().is_empty());
+    c.findings_queue = c.findings_queue.filter(|p| !p.as_os_str().is_empty());
+    c
 }
 
 pub fn resolve_feed_path(
@@ -257,6 +414,82 @@ mod tests {
     fn a_zero_max_width_falls_back_to_the_default() {
         assert_eq!(sidebar_from("[sidebar]\nmax_width = 0\n").max_width, 46);
         assert_eq!(sidebar_from("[sidebar]\nmax_width = 1\n").max_width, 1);
+    }
+
+    #[test]
+    fn the_threads_table_is_read_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_threads_config(dir.path()), ThreadsConfig::default());
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[sidebar]\nside = \"right\"\n[threads]\ndir = \"/tmp/t\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_threads_config(dir.path()).dir,
+            Some(PathBuf::from("/tmp/t"))
+        );
+        std::fs::write(dir.path().join("config.toml"), "[threads]\ndir = \"\"\n").unwrap();
+        assert_eq!(load_threads_config(dir.path()).dir, None);
+    }
+
+    #[test]
+    fn the_github_table_maps_labels_to_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[threads.github]\nsearch = \"org:acme\"\n\
+             [threads.github.labels]\n\"needs work\" = \"changes-requested\"\n\
+             \"merge conflict\" = \"conflicted\"\n\"build broke\" = \"ci-red\"\n",
+        )
+        .unwrap();
+        let g = load_threads_config(dir.path()).github;
+        assert_eq!(g.search.as_deref(), Some("org:acme"));
+        assert_eq!(g.labels["needs work"], LabelFact::ChangesRequested);
+        assert_eq!(g.labels["merge conflict"], LabelFact::Conflicted);
+        assert_eq!(g.labels["build broke"], LabelFact::CiRed);
+    }
+
+    #[test]
+    fn the_ci_table_names_pipelines_keys_and_deploy_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[threads.ci]\napi = \"https://ci.example.com/v2/organizations/acme\"\n\
+             token_service = \"ci-token\"\nme = \"user-me\"\n\
+             pipelines = [\"widget-release\"]\npr_key = \"pr-url\"\n\
+             [threads.ci.deploy]\npipelines = [\"widget-release\"]\nitem_env = \"ITEM\"\n",
+        )
+        .unwrap();
+        let c = load_threads_config(dir.path()).ci;
+        assert_eq!(c.token_service.as_deref(), Some("ci-token"));
+        assert_eq!(c.pipelines, ["widget-release"]);
+        assert_eq!(c.deploy.pipelines, ["widget-release"]);
+        assert_eq!(c.deploy.item_env.as_deref(), Some("ITEM"));
+        assert_eq!(c.started_by_key, None);
+    }
+
+    #[test]
+    fn threads_placement_is_pane_unless_set_to_stacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let placement = |toml: &str| {
+            std::fs::write(dir.path().join("config.toml"), toml).unwrap();
+            load_threads_config(dir.path()).placement()
+        };
+        assert_eq!(placement(""), Placement::Pane);
+        assert_eq!(
+            placement("[threads]\nplacement = \"pane\"\n"),
+            Placement::Pane
+        );
+        assert_eq!(
+            placement("[threads]\nplacement = \"stacked\"\n"),
+            Placement::Stacked
+        );
+        // An unknown value warns and falls back, like a bad sidebar.side.
+        assert_eq!(
+            placement("[threads]\nplacement = \"top\"\n"),
+            Placement::Pane
+        );
     }
 
     #[test]

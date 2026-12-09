@@ -1,0 +1,17 @@
+---
+source: src/tui/threads/tests.rs
+assertion_line: 703
+expression: "d.screen().join(\"\\n\")"
+---
+0 need you · 0 working · facts 2m
+
+▾ Waiting on others 1
+▌Bump the parser dependency
+▌reviewer                                   1h
+
+▾ Unclaimed evidence 2
+▌Quick typo fix
+▌acme/widgets#30                           20m
+▌Rename gadget keys
+▌acme/gadgets#31                            3h
+a attach · d dismiss

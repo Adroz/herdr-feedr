@@ -30,6 +30,14 @@ title = "feedr"
 placement = "split"
 command = ["./target/release/feedr", "sidebar"]
 
+# The work threads pane (`feedr threads`): open threads grouped by state, Enter for a thread's
+# recall card. Opened with herdr's plugin pane command; see README's "Work threads pane".
+[[panes]]
+id = "feedr-threads"
+title = "feedr threads"
+placement = "split"
+command = ["./target/release/feedr", "threads"]
+
 # Open (or focus, if already open) the sidebar, docked per `[sidebar]` side/width. Bind this to a
 # keybinding in ~/.config/herdr/config.toml (see README's "Install as a herdr plugin").
 [[actions]]
@@ -63,13 +71,14 @@ command = ["bash", "scripts/on-tab-created.sh"]
 # herdr restores a plugin pane as a bare shell (its session file keeps the pane's cwd and
 # label, not its command), so after a server restart every sidebar would come back as a
 # plain terminal. This runs once the session is restored and relaunches the sidebar in
-# each of those panes, in place.
+# each of those panes, in place. It also starts the work-threads facts puller in the
+# background (one instance at a time; it exits once herdr is gone; see docs/SPEC.md §10.3).
 [[startup]]
 platforms = ["linux", "macos"]
 command = ["bash", "scripts/on-startup.sh"]
 
-# Backstop for the startup hook: shells still starting when its wait runs out are
-# relaunched the next time a tab is focused. Serialised with it by scripts/revive-lock.sh.
+# Backstop for the startup hook: sidebar and threads-pane shells still starting when its
+# wait runs out are relaunched the next time a tab is focused. Serialised with it by scripts/revive-lock.sh.
 [[events]]
 on = "tab.focused"
 platforms = ["linux", "macos"]

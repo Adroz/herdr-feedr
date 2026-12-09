@@ -1,0 +1,4 @@
+{"type":"user","sessionId":"sess-1","message":{"role":"user","content":"Fix the redirect loop"}}
+{"type":"assistant","sessionId":"sess-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git push -u origin HEAD","description":"run"}}]}}
+{"type":"user","sessionId":"sess-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"","is_error":false}]}}
+{"type":"assistant","sessionId":"sess-1","message":{"role":"assistant","content":[{"type":"text","text":"Pushed."}]}}

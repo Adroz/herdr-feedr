@@ -10,24 +10,37 @@ use std::sync::mpsc;
 /// per-file watches on most platforms.
 pub fn spawn(feed_path: &Path, tx: mpsc::Sender<AppEvent>) -> Result<RecommendedWatcher> {
     let dir = feed_path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    std::fs::create_dir_all(&dir)?;
     let file_name = feed_path
         .file_name()
         .context("feed path has no file name")?
         .to_os_string();
+    spawn_dir(
+        &dir,
+        move |p| p.file_name() == Some(file_name.as_os_str()),
+        || AppEvent::FeedChanged,
+        tx,
+    )
+}
+
+/// Watch `dir` (not its subdirs, created if missing) and send `event()`
+/// for every change to a path `matches` accepts. The caller keeps the
+/// returned watcher alive. The threads pane watches the threads dir with it.
+pub fn spawn_dir(
+    dir: &Path,
+    matches: impl Fn(&Path) -> bool + Send + 'static,
+    event: fn() -> AppEvent,
+    tx: mpsc::Sender<AppEvent>,
+) -> Result<RecommendedWatcher> {
+    std::fs::create_dir_all(dir)?;
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res {
-            if ev
-                .paths
-                .iter()
-                .any(|p| p.file_name() == Some(file_name.as_os_str()))
-            {
+            if ev.paths.iter().any(|p| matches(p)) {
                 // Receiver gone = app quit; nothing to do.
-                let _ = tx.send(AppEvent::FeedChanged);
+                let _ = tx.send(event());
             }
         }
     })?;
-    watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
     Ok(watcher)
 }
 
@@ -67,5 +80,29 @@ mod tests {
         while rx.try_recv().is_ok() {}
         std::fs::write(dir.path().join("other.txt"), "noise").unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn a_dir_watch_reports_matching_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = dir.path().join("threads");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watcher = spawn_dir(
+            &threads,
+            |p| p.extension().is_some_and(|e| e == "json"),
+            || AppEvent::ThreadsChanged,
+            tx,
+        )
+        .unwrap();
+        assert!(threads.is_dir(), "a missing dir is created");
+        std::thread::sleep(Duration::from_millis(300));
+        while rx.try_recv().is_ok() {}
+        std::fs::write(threads.join("store.lock"), "").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+        crate::feed::write::write_atomic(&threads.join("fix-auth.json"), "{}").unwrap();
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("expected a ThreadsChanged event");
+        assert_eq!(ev, AppEvent::ThreadsChanged);
     }
 }

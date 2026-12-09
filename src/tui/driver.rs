@@ -82,6 +82,8 @@ pub struct Driver {
     herdr_log: Log,
     panes: Rc<RefCell<Option<Vec<PaneEntry>>>>,
     exited: bool,
+    /// What the threads pane's keys ran (`feedr thread pull x`, `open <url>`).
+    thread_runs: crate::tui::threads::runner::RecordingRunner,
     _dir: tempfile::TempDir,
 }
 
@@ -149,6 +151,7 @@ impl Driver {
             herdr_log,
             panes: pane_list,
             exited: false,
+            thread_runs: Default::default(),
             _dir: dir,
         };
         d.step();
@@ -156,6 +159,136 @@ impl Driver {
         // what tests assert on: they start from a clean log.
         d.herdr_log.borrow_mut().clear();
         d
+    }
+
+    /// The threads pane (`feedr threads`) of `w`x`h` cells over a temp
+    /// thread store holding `threads`. The fake wall clock reads
+    /// 2026-01-15 09:00 UTC.
+    pub fn threads(threads: &[crate::thread::Thread], w: u16, h: u16) -> Self {
+        let mut d = Self::new("", w, h);
+        for t in threads {
+            d.write_thread(t);
+        }
+        let store = crate::thread::store::Store::new(d.threads_dir());
+        d.app.threads = Some(
+            crate::tui::threads::ThreadsPanel::new(store)
+                .with_runner(Box::new(d.thread_runs.clone())),
+        );
+        d.step();
+        d
+    }
+
+    /// The feed sidebar of `w`x`h` cells over `feed`, with the threads panel
+    /// stacked above it (SPEC §10.13) over a store holding `threads`.
+    /// The divider position it starts with is the one kept in its own
+    /// temp dir (none, so the default).
+    pub fn stacked(feed: &str, threads: &[crate::thread::Thread], w: u16, h: u16) -> Self {
+        Self::stacked_with_state(feed, threads, w, h, "")
+    }
+
+    /// As `stacked`, starting from the kept sidebar state `state` (the
+    /// text of another driver's `sidebar_state`; empty for none).
+    pub fn stacked_with_state(
+        feed: &str,
+        threads: &[crate::thread::Thread],
+        w: u16,
+        h: u16,
+        state: &str,
+    ) -> Self {
+        let mut d = Self::new(feed, w, h);
+        for t in threads {
+            d.write_thread(t);
+        }
+        if !state.is_empty() {
+            std::fs::write(d.sidebar_state_path(), state).unwrap();
+        }
+        let store = crate::thread::store::Store::new(d.threads_dir());
+        d.app.threads = Some(
+            crate::tui::threads::ThreadsPanel::new(store)
+                .with_runner(Box::new(d.thread_runs.clone())),
+        );
+        d.app.stack = Some(crate::tui::stack::Stack::load(true, d.sidebar_state_path()));
+        d.step();
+        d
+    }
+
+    /// The feed sidebar over `feed` as `feedr sidebar` starts it with the
+    /// stacked threads panel hidden: the panel waits to be shown before it
+    /// reads or watches the (empty) thread store.
+    pub fn feed_with_hidden_threads(feed: &str, w: u16, h: u16) -> Self {
+        let mut d = Self::new(feed, w, h);
+        let store = crate::thread::store::Store::new(d.threads_dir());
+        d.app.threads = Some(
+            crate::tui::threads::ThreadsPanel::new(store)
+                .with_runner(Box::new(d.thread_runs.clone()))
+                .deferred(d.tx.clone()),
+        );
+        d.app.stack = Some(crate::tui::stack::Stack::load(
+            false,
+            d.sidebar_state_path(),
+        ));
+        d.step();
+        d
+    }
+
+    /// As [`Self::threads`], with `list` as the priorities list (SPEC §10.11).
+    pub fn threads_with_priorities(
+        threads: &[crate::thread::Thread],
+        list: &str,
+        w: u16,
+        h: u16,
+    ) -> Self {
+        let mut d = Self::threads(threads, w, h);
+        std::fs::write(d.priorities_path(), list).unwrap();
+        let path = d.priorities_path();
+        if let Some(p) = d.app.threads.as_mut() {
+            p.priorities_path = Some(path);
+            p.mark_dirty();
+        }
+        d.step();
+        d
+    }
+
+    /// Where a stacked driver keeps its sidebar state (the divider).
+    fn sidebar_state_path(&self) -> std::path::PathBuf {
+        self._dir.path().join(crate::tui::stack::STATE_FILE)
+    }
+
+    /// The kept sidebar state file's text (empty when there is none).
+    pub fn sidebar_state(&self) -> String {
+        std::fs::read_to_string(self.sidebar_state_path()).unwrap_or_default()
+    }
+
+    /// Where `Driver::threads_with_priorities` keeps the priorities list.
+    pub fn priorities_path(&self) -> std::path::PathBuf {
+        self._dir.path().join("priorities.md")
+    }
+
+    /// Where `Driver::threads` keeps its thread store.
+    pub fn threads_dir(&self) -> std::path::PathBuf {
+        self._dir.path().join("threads")
+    }
+
+    /// Write `t` to the thread store, as the CLI would. The pane sees it on
+    /// the next `ThreadsChanged`.
+    pub fn write_thread(&self, t: &crate::thread::Thread) {
+        let store = crate::thread::store::Store::new(self.threads_dir());
+        std::fs::create_dir_all(self.threads_dir()).unwrap();
+        let lock = store.lock().unwrap();
+        store.save(&lock, t).unwrap();
+    }
+
+    /// Write the facts cache, as the puller would. The pane sees it on the
+    /// next `FactsChanged`.
+    pub fn write_facts(&self, facts: &crate::thread::facts::FactsCache) {
+        std::fs::create_dir_all(self.threads_dir()).unwrap();
+        crate::thread::facts::FactsCache::update(&self.threads_dir(), |c| *c = facts.clone())
+            .unwrap();
+    }
+
+    /// What the threads pane's keys ran, in order.
+    pub fn thread_runs(&self) -> Vec<String> {
+        self.thread_runs.0.borrow().clone()
     }
 
     fn step(&mut self) {

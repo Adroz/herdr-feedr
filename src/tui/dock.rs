@@ -6,6 +6,9 @@ use serde_json::Value;
 /// Terminal title the running sidebar sets so the launcher can find its pane
 /// in `pane list` output (the herdr-beads OSC-marker discovery pattern).
 pub const PANE_TITLE_MARKER: &str = "feedr-sidebar";
+/// The threads pane's terminal title (`feedr threads`, SPEC §10.2). It
+/// differs from the sidebar's so `--dock` never mistakes one for the other.
+pub const THREADS_TITLE_MARKER: &str = "feedr-threads";
 
 /// Shell-out seam for the herdr CLI so tests fake it.
 pub trait Runner {
@@ -117,9 +120,10 @@ pub fn auto_dock_for_tab(
     ))
 }
 
-/// The label herdr gives a plugin pane: herdr-plugin.toml's `[[panes]] title`.
-/// herdr's session file keeps it (with the pane's cwd) across a restart.
-const PANE_LABEL: &str = "feedr";
+/// The labels herdr gives the plugin's panes: herdr-plugin.toml's
+/// `[[panes]] title`. herdr's session file keeps them (with the pane's cwd)
+/// across a restart. Each with the `feedr` subcommand that runs in it.
+const REVIVED_PANES: &[(&str, &str)] = &[("feedr", "sidebar"), ("feedr threads", "threads")];
 
 /// Shells a restored pane may be sitting in (argv0 may carry a login `-`).
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "ksh", "nu"];
@@ -132,27 +136,28 @@ const MAX_SENDS: u32 = 4;
 /// Panes `revive_sidebars` has typed the `exec` into: when, and how often.
 pub type Sent = std::collections::HashMap<String, (std::time::Instant, u32)>;
 
-/// Relaunch the sidebar in every pane a herdr restart left as a bare shell.
+/// Relaunch the sidebar, and the threads pane, in every pane a herdr
+/// restart left as a bare shell.
 ///
 /// herdr's session file records a plugin pane as only `{cwd, label}` — not
-/// its command — so after a server restart each sidebar pane comes back as
-/// a shell in the plugin root, still labelled `feedr` (docs/herdr-api.md).
-/// Such a pane is recognised by exactly that: the label, the plugin-root
-/// cwd, no sidebar title, and nothing but an idle shell in the foreground
-/// (so we never type into an editor or a running command). The sidebar is
-/// exec'd into the shell, keeping the pane's id and its slot in the layout;
-/// nothing is focused or moved.
+/// its command — so after a server restart each plugin pane comes back as
+/// a shell in the plugin root, still labelled `feedr` or `feedr threads`
+/// (docs/herdr-api.md). Such a pane is recognised by exactly that: the
+/// label, the plugin-root cwd, no feedr title, and nothing but an idle
+/// shell in the foreground (so we never type into an editor or a running
+/// command). The label's subcommand is exec'd into the shell, keeping the
+/// pane's id and its slot in the layout; nothing is focused or moved.
 ///
 /// A line typed into a shell that is still starting up can vanish without
-/// a trace, so a pane stays a candidate until it carries the sidebar title.
+/// a trace, so a pane stays a candidate until it carries a feedr title.
 /// `sent` holds the panes already typed into. One that is still an idle
 /// shell `RESEND_AFTER` later is typed into again, unless its screen shows
 /// the line: an echoed line is queued behind the shell's rc files, and a
-/// second copy would be typed into the running sidebar.
+/// second copy would be typed into the running pane.
 ///
 /// Returns `(sent_now, pending)` pane ids; `pending` are candidates left
 /// alone this pass (foreground isn't an idle shell, or the `exec` is still
-/// on its way).
+/// on its way). `fit` sizes relaunched sidebars only.
 #[allow(clippy::too_many_arguments)]
 pub fn revive_sidebars(
     runner: &mut dyn Runner,
@@ -167,23 +172,23 @@ pub fn revive_sidebars(
     let list = runner.run(&["pane", "list"])?;
     let v: Value = serde_json::from_str(&list).unwrap_or(Value::Null);
     let result = v.get("result").unwrap_or(&v);
-    let candidates: Vec<String> = result_entries(result)
+    let candidates: Vec<(String, &str)> = result_entries(result)
         .into_iter()
-        .filter(|e| e.get("label").and_then(Value::as_str) == Some(PANE_LABEL))
-        .filter(|e| sidebar_pane_id(e).is_none())
+        .filter(|e| !has_feedr_title(e))
         .filter(|e| {
             e.get("cwd")
                 .and_then(Value::as_str)
                 .is_some_and(|cwd| same_dir(std::path::Path::new(cwd), plugin_root))
         })
-        .filter_map(|e| Some(e.get("pane_id")?.as_str()?.to_string()))
+        .filter_map(|e| {
+            let label = e.get("label")?.as_str()?;
+            let (_, sub) = REVIVED_PANES.iter().find(|(l, _)| *l == label)?;
+            Some((e.get("pane_id")?.as_str()?.to_string(), *sub))
+        })
         .collect();
 
-    // Leading space keeps the line out of shell history where the shell is
-    // set up for that; single quotes survive a path with spaces.
-    let exec_cmd = format!(" exec '{}' sidebar", exe.display());
     let (mut sent_now, mut pending) = (Vec::new(), Vec::new());
-    for pane_id in candidates {
+    for (pane_id, sub) in candidates {
         let idle = runner
             .run(&["pane", "process-info", "--pane", &pane_id])
             .is_ok_and(|out| is_idle_shell(&out));
@@ -191,6 +196,9 @@ pub fn revive_sidebars(
             pending.push(pane_id);
             continue;
         }
+        // Leading space keeps the line out of shell history where the
+        // shell is set up for that; single quotes survive a path with spaces.
+        let exec_cmd = format!(" exec '{}' {sub}", exe.display());
         // `Some(true)` when the screen shows the `exec` line, `None` when it
         // can't be read.
         let mut on_screen = || {
@@ -221,13 +229,21 @@ pub fn revive_sidebars(
         };
         runner.run(&["pane", "run", &pane_id, &exec_cmd])?;
         sent.insert(pane_id.clone(), (now, sends + 1));
-        if fit {
+        if fit && sub == "sidebar" {
             // Best-effort, like every other sizing path.
             let _ = fit_width(runner, herdr, cfg, &pane_id);
         }
         sent_now.push(pane_id);
     }
     Ok((sent_now, pending))
+}
+
+/// True when the pane's title is a running feedr pane's marker.
+fn has_feedr_title(e: &Value) -> bool {
+    e.get("terminal_title_stripped")
+        .or_else(|| e.get("terminal_title"))
+        .and_then(Value::as_str)
+        .is_some_and(|t| t == PANE_TITLE_MARKER || t == THREADS_TITLE_MARKER)
 }
 
 fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -847,7 +863,9 @@ mod tests {
             {"pane_id":"w1:p2","label":"feedr","cwd":"/plug","terminal_title_stripped":"feedr-sidebar"},
             {"pane_id":"w1:p3","cwd":"/plug","terminal_title_stripped":"me@host:/plug"},
             {"pane_id":"w1:p4","label":"feedr","cwd":"/elsewhere","terminal_title_stripped":"zsh"},
-            {"pane_id":"w1:p5","label":"feedr","cwd":"/plug","terminal_title_stripped":"vim"}]}}"#
+            {"pane_id":"w1:p5","label":"feedr","cwd":"/plug","terminal_title_stripped":"vim"},
+            {"pane_id":"w1:p6","label":"feedr threads","cwd":"/plug","terminal_title_stripped":"me@host:/plug"},
+            {"pane_id":"w1:p7","label":"feedr threads","cwd":"/plug","terminal_title_stripped":"feedr-threads"}]}}"#
     }
 
     fn proc_info(name: &str, pid: u64, shell_pid: u64) -> String {
@@ -876,18 +894,22 @@ mod tests {
 
     #[test]
     fn revive_execs_sidebar_only_into_restored_idle_shell_panes() {
-        // p1: restored shell -> revived. p2: live sidebar, p3: unlabelled,
+        // p1: restored shell -> relaunched. p2: live sidebar, p3: unlabelled,
         // p4: other cwd -> never probed. p5: vim in the foreground -> left alone.
+        // p6: restored threads pane -> relaunched as threads. p7: live threads pane.
         let mut runner = FakeRunner::new(vec![
             Ok(restored_list().into()),
             Ok(proc_info("-zsh", 7, 7)),
             Ok("me@host /plug % ".into()), // pane read p1
             Ok(String::new()),             // pane run p1
             Ok(proc_info("vim", 9, 8)),
+            Ok(proc_info("zsh", 11, 11)),
+            Ok("me@host /plug % ".into()), // pane read p6
+            Ok(String::new()),             // pane run p6
         ]);
         let mut sent = Sent::new();
         let (sent_now, pending) = revive(&mut runner, &mut sent, std::time::Instant::now());
-        assert_eq!(sent_now, ["w1:p1"]);
+        assert_eq!(sent_now, ["w1:p1", "w1:p6"]);
         assert_eq!(pending, ["w1:p5"]);
         assert_eq!(
             runner.calls,
@@ -897,6 +919,9 @@ mod tests {
                 "pane read --source recent-unwrapped w1:p1",
                 "pane run w1:p1  exec '/plug/target/release/feedr' sidebar",
                 "pane process-info --pane w1:p5",
+                "pane process-info --pane w1:p6",
+                "pane read --source recent-unwrapped w1:p6",
+                "pane run w1:p6  exec '/plug/target/release/feedr' threads",
             ]
         );
     }
@@ -936,11 +961,13 @@ mod tests {
             Ok(proc_info("-zsh", 7, 7)),
             Ok(" exec '/plug/target/release/feedr' sidebar".into()),
             Ok(proc_info("vim", 9, 8)),
+            Ok(proc_info("zsh", 11, 11)),
+            Ok(" exec '/plug/target/release/feedr' threads".into()),
         ]);
         let mut sent = Sent::new();
         let (sent_now, pending) = revive(&mut runner, &mut sent, std::time::Instant::now());
         assert!(sent_now.is_empty());
-        assert_eq!(pending, ["w1:p1", "w1:p5"]);
+        assert_eq!(pending, ["w1:p1", "w1:p5", "w1:p6"]);
         assert!(!runner.calls.iter().any(|c| c.starts_with("pane run")));
     }
 

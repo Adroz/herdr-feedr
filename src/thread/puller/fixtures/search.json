@@ -1,0 +1,61 @@
+{
+  "data": {
+    "search": {
+      "nodes": [
+        {
+          "number": 12,
+          "url": "https://github.com/acme/widgets/pull/12",
+          "title": "Add retry to the upload client",
+          "state": "OPEN",
+          "isDraft": true,
+          "updatedAt": "2026-12-08T22:15:00Z",
+          "headRefOid": "a1b2c3d",
+          "headRefName": "add-retry",
+          "repository": { "nameWithOwner": "acme/widgets" },
+          "labels": { "nodes": [] },
+          "reviewDecision": null,
+          "mergeable": "CONFLICTING",
+          "mergeStateStatus": "DIRTY",
+          "reviewRequests": { "nodes": [] },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "FAILURE" } } } ] }
+        },
+        {
+          "number": 15,
+          "url": "https://github.com/acme/widgets/pull/15",
+          "title": "Rename config keys",
+          "state": "OPEN",
+          "isDraft": false,
+          "updatedAt": "2026-12-09T08:00:00Z",
+          "headRefOid": "d4e5f6a",
+          "repository": { "nameWithOwner": "acme/widgets" },
+          "labels": { "nodes": [ { "name": "docs" } ] },
+          "reviewDecision": "CHANGES_REQUESTED",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "BLOCKED",
+          "reviewRequests": { "nodes": [] },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } } ] }
+        },
+        {
+          "number": 18,
+          "url": "https://github.com/acme/gears/pull/18",
+          "title": "Bump the parser dependency",
+          "state": "OPEN",
+          "isDraft": false,
+          "updatedAt": "2026-12-09T09:30:00Z",
+          "headRefOid": "0f1e2d3",
+          "repository": { "nameWithOwner": "acme/gears" },
+          "labels": { "nodes": [ { "name": "needs changes" }, { "name": "Merge-Conflict" } ] },
+          "reviewDecision": "REVIEW_REQUIRED",
+          "mergeable": "UNKNOWN",
+          "mergeStateStatus": "UNKNOWN",
+          "reviewRequests": { "nodes": [
+            { "requestedReviewer": { "login": "octo-reviewer" } },
+            { "requestedReviewer": { "slug": "core-team" } }
+          ] },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "PENDING" } } } ] }
+        },
+        {}
+      ]
+    }
+  }
+}

@@ -1,0 +1,23 @@
+---
+source: src/tui/threads/tests.rs
+expression: "d.screen().join(\"\\n\")"
+---
+2 need you · 1 working
+
+▾ Needs you 2
+▌Rename config keys
+▌unverified · needs you                     6h
+▌Add retry to the upload client
+▌unverified · you: rebase and fix CI        2d
+
+▾ Ready to close 1
+▌Docs: install guide
+▌unverified · ready to close                1h
+
+▾ Waiting on others 1
+▌Bump the parser dependency
+▌unverified · reviewer                      1h
+
+▸ Agent working 1
+
+▸ Parked 1

@@ -244,3 +244,50 @@ fn reload_feedr_replaces_each_sidebar_in_place() {
         ]
     );
 }
+
+/// Run on-startup.sh against a fake feedr with the revive lock at `lock`,
+/// and return the feedr calls, sorted, once `want` have arrived (or 5 s).
+fn on_startup_calls(home: &Path, lock: &Path, want: usize) -> Vec<String> {
+    let herdr = FakeHerdrBin::new(home, &[]);
+    let socket = FakeHerdrSocket::start();
+    let bin_dir = home.join("feedr-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let feedr = FakeHerdrBin::new(&bin_dir, &[]);
+
+    script("on-startup.sh", home, &herdr, &socket)
+        .env("FEEDR_BIN_PATH", &feedr.path)
+        .env("FEEDR_REVIVE_LOCK", lock)
+        .assert()
+        .success();
+
+    // The puller is backgrounded, so it may log after the script exits.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while feedr.calls().len() < want && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut calls = feedr.calls();
+    calls.sort();
+    calls
+}
+
+#[test]
+fn on_startup_starts_the_puller_in_the_background_then_revives_sidebars() {
+    let home = tempfile::tempdir().unwrap();
+    let lock = home.path().join("revive.lock");
+    let calls = on_startup_calls(home.path(), &lock, 2);
+    assert_eq!(calls, ["revive-sidebars --wait 300", "thread puller"]);
+    assert!(!lock.exists(), "the lock is released when the script exits");
+}
+
+#[test]
+fn on_startup_starts_the_puller_even_when_another_run_holds_the_revive_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let lock = home.path().join("revive.lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    // This test process is alive, so the lock is held.
+    std::fs::write(lock.join("pid"), std::process::id().to_string()).unwrap();
+    // revive-sidebars runs in the foreground, so had it run it would be
+    // logged before the script exits.
+    let calls = on_startup_calls(home.path(), &lock, 1);
+    assert_eq!(calls, ["thread puller"]);
+}

@@ -67,11 +67,18 @@ pub fn render(doc: &Document) -> String {
 }
 
 pub fn save_atomic(doc: &Document, path: &Path) -> anyhow::Result<()> {
+    write_atomic(path, &render(doc))
+}
+
+/// Replace `path` with `text` in one step: write a temp file beside it, keep
+/// the old file's permissions, then rename over it. A reader sees the old
+/// file or the new one, never half of either. Creates the parent dir.
+pub fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     use std::io::Write as _;
-    tmp.write_all(render(doc).as_bytes())?;
+    tmp.write_all(text.as_bytes())?;
     if let Ok(meta) = std::fs::metadata(path) {
         std::fs::set_permissions(tmp.path(), meta.permissions())?;
     }

@@ -18,6 +18,8 @@ pub mod priorities;
 pub mod puller;
 pub mod resolve;
 pub mod store;
+#[cfg(test)]
+pub mod test_support;
 pub mod tokens;
 pub mod watch;
 
@@ -57,6 +59,18 @@ impl ClaimedState {
             ClaimedState::WaitingOnOthers => "waiting-on-others",
             ClaimedState::AgentWorking => "agent-working",
             ClaimedState::ReadyToClose => "ready-to-close",
+            ClaimedState::Parked => "parked",
+            ClaimedState::Done => "done",
+        }
+    }
+
+    /// The state in a few words, as the threads pane shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            ClaimedState::WaitingOnMe => "needs you",
+            ClaimedState::WaitingOnOthers => "waiting",
+            ClaimedState::AgentWorking => "working",
+            ClaimedState::ReadyToClose => "ready to close",
             ClaimedState::Parked => "parked",
             ClaimedState::Done => "done",
         }
@@ -314,6 +328,10 @@ pub struct Thread {
     pub scratch_dir: Option<PathBuf>,
     #[serde(default)]
     pub evidence: Vec<Attached>,
+    /// Evidence the thread owns by its branch or by a join (SPEC §10.6),
+    /// worked out from the facts by [`matching::fill_joined`]; never stored.
+    #[serde(skip)]
+    pub joined: Vec<Evidence>,
     /// Fields a newer feedr wrote that this one doesn't know: kept as is.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -346,6 +364,7 @@ impl Thread {
             priority: None,
             scratch_dir: None,
             evidence: Vec::new(),
+            joined: Vec::new(),
             extra: Default::default(),
             log: Vec::new(),
         }
@@ -353,6 +372,29 @@ impl Thread {
 
     pub fn entries(&self) -> impl Iterator<Item = &Stamped> {
         self.log.iter().filter_map(LogEntry::known)
+    }
+
+    /// When the newest log entry was written.
+    pub fn last_at(&self) -> Option<Time> {
+        self.entries().map(|s| s.at).max()
+    }
+
+    /// The attached sessions, newest attached first.
+    pub fn sessions(&self) -> Vec<crate::feed::AgentRef> {
+        let mut v: Vec<(usize, &Attached)> = self
+            .evidence
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| matches!(a.evidence, Evidence::Session(_)))
+            .collect();
+        // Later in the list wins a tie: it was attached after.
+        v.sort_by(|(i, a), (j, b)| b.attached_at.cmp(&a.attached_at).then(j.cmp(i)));
+        v.into_iter()
+            .filter_map(|(_, a)| match &a.evidence {
+                Evidence::Session(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The claimed state from the newest report. Every thread is born with

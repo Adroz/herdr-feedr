@@ -145,10 +145,19 @@ fn fake(home: &Path, name: &str, replies: &[(&str, Option<&str>)]) -> FakeHerdrB
     FakeHerdrBin::new(&dir, replies)
 }
 
-/// A `gh` whose search finds no PRs, so the GitHub pull works.
+/// A `gh` whose search finds no PRs and whose lookups find none, so the
+/// GitHub pull works.
 fn quiet_gh(home: &Path) -> FakeHerdrBin {
     let none = json!({"data": {"search": {"nodes": []}}}).to_string();
-    fake(home, "gh", &[("'api graphql'*search*", Some(&none))])
+    let missing = json!({"data": {}}).to_string();
+    fake(
+        home,
+        "gh",
+        &[
+            ("'api graphql'*pullRequest*", Some(&missing)),
+            ("'api graphql'*search*", Some(&none)),
+        ],
+    )
 }
 
 fn write_config(home: &Path, toml: &str) {
@@ -358,4 +367,40 @@ fn a_card_the_board_refuses_is_recorded_and_the_rest_are_kept() {
         .as_str()
         .unwrap()
         .contains("ticket 1299: Not a recognized ID: 1299"));
+}
+
+/// `thread pull` re-pulls a thread's cards too (SPEC §10.3).
+#[test]
+fn pull_re_pulls_the_threads_cards() {
+    let home = tempfile::tempdir().unwrap();
+    write_config(
+        home.path(),
+        "[threads.tickets]\napi = \"https://board.example.com/api/1.0\"\n\
+         project = \"900\"\ntoken_service = \"board-token\"\ntoken_account = \"me\"\n",
+    );
+    let id = start(home.path(), &["Add retry", "--evidence", "ticket:1200"]);
+    let task = json!({"data": {
+        "name": "Add a retry", "completed": false,
+        "memberships": [{"project": {"gid": "900"}, "section": {"gid": "903", "name": "In review"}}],
+    }});
+    let (curl, argv, _) = fake_curl(
+        home.path(),
+        &[
+            ("*/tasks/1200/stories\\?*", json!({"data": []})),
+            ("*/tasks/1200\\?*", task),
+        ],
+    );
+    let security = fake(
+        home.path(),
+        "security",
+        &[("*board-token*", Some("s3cret-token\n"))],
+    );
+    let out = ok(thread(home.path())
+        .env("FEEDR_CURL_BIN", &curl)
+        .env("FEEDR_SECURITY_BIN", &security.path)
+        .args(["pull", &id]));
+    assert_eq!(out, "add-retry: pulled 1 ticket\n");
+    assert_eq!(std::fs::read_to_string(&argv).unwrap().lines().count(), 2);
+    let text = ok(thread(home.path()).args(["show", &id]));
+    assert!(text.contains("  · ticket:1200 in In review\n"), "{text}");
 }

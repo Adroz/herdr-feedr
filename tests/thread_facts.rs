@@ -339,7 +339,7 @@ fn pull_on_a_thread_without_prs_calls_nothing() {
     let out = ok(thread(home.path())
         .env("FEEDR_GH_BIN", &gh.path)
         .args(["pull", &id]));
-    assert_eq!(out, "manual-work: no PRs to pull\n");
+    assert_eq!(out, "manual-work: nothing to pull\n");
     assert!(gh.calls().is_empty());
     thread(home.path())
         .args(["pull", "no-such-thread"])
@@ -443,4 +443,38 @@ fn a_second_puller_exits_quietly_while_one_runs() {
         .stdout("")
         .stderr("");
     assert!(gh.calls().is_empty());
+}
+
+/// The search finds only my open PRs; the puller looks up by number every
+/// other PR a live thread holds (a teammate's, a merged or closed one), so
+/// those keep their facts (SPEC §10.3).
+#[test]
+fn the_puller_keeps_pulling_held_prs_the_search_misses() {
+    let home = tempfile::tempdir().unwrap();
+    let merged = start(
+        home.path(),
+        &["Merged one", "--evidence", "pr:acme/widgets#7"],
+    );
+    let theirs = start(home.path(), &["Theirs", "--evidence", "pr:acme/gears#9"]);
+    let search = json!({"data": {"search": {"nodes": []}}}).to_string();
+    let lookup = json!({"data": {
+        "p0": {"pullRequest": pr_node("acme/gears", 9, "OPEN", "FAILURE", &[])},
+        "p1": {"pullRequest": pr_node("acme/widgets", 7, "MERGED", "SUCCESS", &[])},
+    }})
+    .to_string();
+    let gh = fake_gh(
+        home.path(),
+        &[
+            ("'api graphql'*pullRequest*", Some(&lookup)),
+            ("'api graphql'*search*", Some(&search)),
+        ],
+    );
+    for _ in 0..2 {
+        ok(thread(home.path())
+            .env("FEEDR_GH_BIN", &gh.path)
+            .args(["puller", "--once"]));
+    }
+    let text = ok(thread(home.path()).args(["show", &merged]));
+    assert!(text.contains("  ✓ PR #7 merged\n"), "{text}");
+    assert_eq!(show(home.path(), &theirs)["reasons"], json!(["ci-red"]));
 }

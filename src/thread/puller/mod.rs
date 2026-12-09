@@ -25,6 +25,9 @@ pub const GH_ENV: &str = "FEEDR_GH_BIN";
 /// inside GitHub's search and GraphQL limits.
 pub const GITHUB_EVERY: Duration = Duration::from_secs(120);
 
+/// How long one `gh` call may run before the puller gives up on it.
+pub const GH_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// How often the loop pulls CI (SPEC §10.7).
 pub const CI_EVERY: Duration = Duration::from_secs(300);
 
@@ -36,9 +39,7 @@ pub const ARCHIVE_AFTER: chrono::TimeDelta = chrono::TimeDelta::days(14);
 /// response with GraphQL errors is returned as is (`gh` exits non-zero
 /// for those), so the source can say what failed.
 fn gh_graphql(query: &str, vars: &[Var]) -> Result<Value> {
-    let bin = std::env::var_os(GH_ENV)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "gh".into());
+    let bin = rest::bin(GH_ENV, "gh");
     let mut cmd = std::process::Command::new(&bin);
     cmd.args(["api", "graphql", "-f"])
         .arg(format!("query={query}"));
@@ -48,9 +49,7 @@ fn gh_graphql(query: &str, vars: &[Var]) -> Result<Value> {
             Var::Int(k, val) => cmd.arg("-F").arg(format!("{k}={val}")),
         };
     }
-    let out = cmd
-        .stdin(std::process::Stdio::null())
-        .output()
+    let out = rest::output_within(&mut cmd, GH_TIMEOUT)
         .map_err(|e| anyhow!("cannot run {}: {e}", bin.to_string_lossy()))?;
     match serde_json::from_slice::<Value>(&out.stdout) {
         Ok(v) => Ok(v),
@@ -61,18 +60,13 @@ fn gh_graphql(query: &str, vars: &[Var]) -> Result<Value> {
     }
 }
 
-fn github_config() -> ThreadGithubConfig {
-    config::load_threads_config(&config::default_config_dir()).github
-}
-
 /// One full GitHub pull: search my open PRs and replace GitHub's entries.
 /// A failed pull keeps the old entries and records the error.
-pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
-    let cfg = github_config();
+pub fn pull_github(store: &Store, cfg: &ThreadGithubConfig, now: Time) -> Result<usize> {
     let terms = github::search_terms(cfg.search.as_deref());
     let found = gh_graphql(&github::search_query(), &[Var::Str("q".into(), terms)])
         .and_then(|resp| github::search_facts(&resp, now, &cfg.labels))
-        .and_then(|found| with_created_prs(store, found, now, &cfg));
+        .and_then(|found| with_held_prs(store, found, now, cfg));
     match found {
         Ok(entries) => {
             let n = entries.len();
@@ -89,20 +83,32 @@ pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
     }
 }
 
-/// Add the PRs a bot opened for me (SPEC §10.7) that the search, which
-/// finds only PRs I authored, missed: one lookup by number.
-fn with_created_prs(
+/// Add the PRs the search, which finds only my open PRs, missed: those a
+/// bot opened for me (SPEC §10.7), and every PR a live thread holds,
+/// attached or owned by branch or join, whoever wrote it and whether open,
+/// merged or closed. One lookup by number.
+fn with_held_prs(
     store: &Store,
     mut found: Vec<(Evidence, FactEntry)>,
     now: Time,
     cfg: &ThreadGithubConfig,
 ) -> Result<Vec<(Evidence, FactEntry)>> {
-    let links = FactsCache::load(store.dir())?.created_prs;
-    let missed: Vec<Evidence> = links
+    let cache = FactsCache::load(store.dir())?;
+    let mut live = store.list_live()?;
+    super::matching::fill_joined(&mut live, &store.list_all()?, &cache);
+    let held = live
+        .iter()
+        .flat_map(|t| super::facts::checkable(t).cloned().collect::<Vec<_>>());
+    let mut missed: Vec<Evidence> = cache
+        .created_prs
         .keys()
         .filter_map(|k| k.parse::<Evidence>().ok())
+        .chain(held)
+        .filter(|ev| matches!(ev, Evidence::Pr { .. }))
         .filter(|ev| !found.iter().any(|(e, _)| e == ev))
         .collect();
+    missed.sort_by_key(|e| e.to_string());
+    missed.dedup();
     let prs: Vec<(&str, u64)> = missed
         .iter()
         .filter_map(|ev| match ev {
@@ -121,28 +127,104 @@ fn with_created_prs(
     Ok(found)
 }
 
-/// Re-pull one thread now (`feedr thread pull <id>`): look up each of its
-/// PRs by number and replace only their entries. Returns how many PRs
-/// GitHub answered for.
-pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
+/// What a re-pull of one thread fetched: how many of its PRs, cards and
+/// deploys each source answered for, and how many it holds in all.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pulled {
+    pub held: usize,
+    pub prs: usize,
+    pub tickets: usize,
+    pub deploys: usize,
+}
+
+/// Re-pull one thread now (`feedr thread pull <id>`, `r`): look up each of
+/// its PRs, cards and deploys (attached, or owned by branch or join) and
+/// merge only their entries. Every source is tried; a source without
+/// config or a token is skipped. Fails with every failing source's error.
+pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<Pulled> {
+    let cfg = config::load_threads_config(&config::default_config_dir());
     if store.is_archived(id) {
         bail!("thread {id} is archived; archived threads are not pulled");
     }
-    let t = store.load(id)?;
-    let prs: Vec<(&str, u64)> = t
-        .evidence
-        .iter()
-        .filter_map(|a| match &a.evidence {
-            Evidence::Pr { repo, number } => Some((repo.as_str(), *number)),
-            _ => None,
+    let mut t = store.load(id)?;
+    let facts = FactsCache::load(store.dir())?;
+    super::matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, &facts);
+    let held: Vec<&Evidence> = super::facts::checkable(&t).collect();
+    let mut prs = Vec::new();
+    let mut cards = Vec::new();
+    let mut deploys = Vec::new();
+    for ev in &held {
+        match ev {
+            Evidence::Pr { repo, number } => prs.push((repo.as_str(), *number)),
+            Evidence::Ticket { id } => cards.push(id.clone()),
+            Evidence::Deploy { pipeline, build } => {
+                deploys.push((pipeline.as_str(), build.as_str()))
+            }
+            Evidence::Session(_) => {}
+        }
+    }
+    let mut errors = Vec::new();
+    let mut count = |r: Result<usize>| {
+        r.unwrap_or_else(|e| {
+            errors.push(format!("{e:#}"));
+            0
         })
-        .collect();
+    };
+    let out = Pulled {
+        held: held.len(),
+        prs: count(pull_prs(store, &prs, &cfg.github, now)),
+        tickets: count(tickets::pull_cards(store, &cards, &cfg.tickets, now)),
+        deploys: count(pull_deploys(store, &deploys, &cfg.ci, now)),
+    };
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        bail!("{}", errors.join("; "))
+    }
+}
+
+/// Look these PRs up by number and merge their entries.
+fn pull_prs(
+    store: &Store,
+    prs: &[(&str, u64)],
+    cfg: &ThreadGithubConfig,
+    now: Time,
+) -> Result<usize> {
     if prs.is_empty() {
         return Ok(0);
     }
-    let cfg = github_config();
-    let (query, vars) = github::prs_query(&prs);
+    let (query, vars) = github::prs_query(prs);
     let entries = github::prs_facts(&gh_graphql(&query, &vars)?, now, &cfg.labels)?;
+    let n = entries.len();
+    FactsCache::update(store.dir(), |c| c.merge(entries))?;
+    Ok(n)
+}
+
+/// Fetch these deploys by number and merge their entries. Without CI
+/// config or a token nothing is fetched.
+fn pull_deploys(
+    store: &Store,
+    deploys: &[(&str, &str)],
+    cfg: &ThreadCiConfig,
+    now: Time,
+) -> Result<usize> {
+    if deploys.is_empty() {
+        return Ok(0);
+    }
+    let (Some(api), Some(service)) = (cfg.api.as_deref(), cfg.token_service.as_deref()) else {
+        return Ok(0);
+    };
+    let Some(token) = rest::keychain_token(service, None) else {
+        return Ok(0);
+    };
+    let api = api.trim_end_matches('/');
+    let mut entries = Vec::new();
+    for (pipeline, build) in deploys {
+        let url = format!("{api}/pipelines/{pipeline}/builds/{build}");
+        if let Some(resp) = ci_get(&url, &token)? {
+            entries.push(ci::build_facts(pipeline, &resp, cfg, now)?);
+        }
+    }
     let n = entries.len();
     FactsCache::update(store.dir(), |c| c.merge(entries))?;
     Ok(n)
@@ -165,8 +247,7 @@ fn ci_get(url: &str, token: &str) -> Result<Option<Value>> {
 /// and replace CI's entries and PR links. Without config or a token the
 /// source is unverified: nothing is fetched and its evidence reads unverified.
 /// A failed pull keeps the old entries and records the error.
-pub fn pull_ci(store: &Store, now: Time) -> Result<()> {
-    let cfg = config::load_threads_config(&config::default_config_dir()).ci;
+pub fn pull_ci(store: &Store, cfg: &ThreadCiConfig, now: Time) -> Result<()> {
     let (Some(api), Some(service)) = (cfg.api.as_deref(), cfg.token_service.as_deref()) else {
         return FactsCache::update(store.dir(), |c| {
             c.source_unverified(ci::SOURCE, "CI not configured".into())
@@ -177,7 +258,7 @@ pub fn pull_ci(store: &Store, now: Time) -> Result<()> {
             c.source_unverified(ci::SOURCE, "no CI token".into())
         });
     };
-    match fetch_ci(store, api.trim_end_matches('/'), &token, &cfg, now) {
+    match fetch_ci(store, api.trim_end_matches('/'), &token, cfg, now) {
         Ok(found) => FactsCache::update(store.dir(), |c| {
             c.replace_source(ci::SOURCE, found.deploys, now);
             c.replace_created_prs(ci::SOURCE, found.created_prs);
@@ -197,13 +278,15 @@ fn fetch_ci(
     cfg: &ThreadCiConfig,
     now: Time,
 ) -> Result<ci::CiFacts> {
-    let held: std::collections::BTreeSet<String> = store
-        .list_live()?
+    let cache = FactsCache::load(store.dir())?;
+    let mut live = store.list_live()?;
+    super::matching::fill_joined(&mut live, &store.list_all()?, &cache);
+    let held: std::collections::BTreeSet<String> = live
         .iter()
         .filter(|t| !t.claim().is_some_and(|c| c.state.is_final()))
-        .flat_map(|t| t.evidence.iter())
-        .filter(|a| matches!(a.evidence, Evidence::Deploy { .. }))
-        .map(|a| a.evidence.to_string())
+        .flat_map(|t| super::facts::checkable(t).cloned().collect::<Vec<_>>())
+        .filter(|ev| matches!(ev, Evidence::Deploy { .. }))
+        .map(|ev| ev.to_string())
         .collect();
     let mut out = ci::CiFacts::default();
     for p in &cfg.pipelines {
@@ -246,6 +329,16 @@ fn archive_old_or_warn(store: &Store, now: Time) {
 /// 2 minutes, CI every 5), for ever
 /// (or once with `once`, failing if the pull fails). Only one runs at a time: a second exits at once,
 /// quietly, so the startup hook can start one on every herdr start.
+/// Set by herdr in the processes it starts, the startup hook's puller among
+/// them: the herdr that started the puller listens there.
+const HERDR_SOCKET_ENV: &str = "HERDR_SOCKET_PATH";
+
+/// True when nothing listens at herdr's socket any more. Only a connect, not
+/// a request: the puller never calls herdr.
+fn herdr_gone(socket: &std::path::Path) -> bool {
+    std::os::unix::net::UnixStream::connect(socket).is_err()
+}
+
 pub fn run(store: &Store, once: bool) -> Result<()> {
     std::fs::create_dir_all(store.dir())?;
     let _only = match lock::acquire(&store.dir().join("puller"), Duration::ZERO) {
@@ -253,23 +346,66 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
         Err(LockError::Timeout { .. }) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
+    let herdr = (!once)
+        .then(|| std::env::var_os(HERDR_SOCKET_ENV))
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
     let mut next_ci = Instant::now();
     loop {
+        if herdr.as_deref().is_some_and(herdr_gone) {
+            return Ok(());
+        }
         archive_old_or_warn(store, clock::now()?);
+        // One read of config.toml per turn, shared by every source.
+        let cfg = config::load_threads_config(&config::default_config_dir());
         // CI first, so GitHub looks up the PRs CI just linked to me.
         let mut ci = Ok(());
         if Instant::now() >= next_ci {
             next_ci = Instant::now() + CI_EVERY;
-            ci = pull_ci(store, clock::now()?);
+            ci = pull_ci(store, &cfg.ci, clock::now()?);
         }
-        let github = pull_github(store, clock::now()?).map(|_| ());
-        tickets::pull_or_warn(store, clock::now()?);
-        if once {
-            return github.and(ci);
-        }
-        for e in [ci.err(), github.err()].into_iter().flatten() {
+        let github = pull_github(store, &cfg.github, clock::now()?).map(|_| ());
+        // A card the board refuses doesn't fail the pull (SPEC §10.8).
+        if let Err(e) = tickets::pull(store, &cfg.tickets, clock::now()?) {
             eprintln!("feedr: puller: {e:#}");
         }
+        let errors: Vec<String> = [ci.err(), github.err()]
+            .into_iter()
+            .flatten()
+            .map(|e| format!("{e:#}"))
+            .collect();
+        if once {
+            return match errors.as_slice() {
+                [] => Ok(()),
+                _ => Err(anyhow!("{}", errors.join("; "))),
+            };
+        }
+        for e in errors {
+            eprintln!("feedr: puller: {e}");
+        }
         std::thread::sleep(GITHUB_EVERY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn herdr_is_gone_when_nothing_listens_at_its_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("herdr.sock");
+        assert!(herdr_gone(&sock));
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(!herdr_gone(&sock));
+        drop(listener);
+        // On macOS a child another test forks in the moment between bind
+        // and close-on-exec can hold the listener until it execs: wait.
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            herdr_gone(&sock)
+        });
+        assert!(gone, "a socket file nobody listens on");
     }
 }

@@ -55,7 +55,7 @@ What the puller last fetched about a thread's evidence, such as a PR's CI result
 _Avoid_: Status (that is a report's word)
 
 **Puller**:
-The background loop that fetches facts from GitHub (later CI and the ticket board) into the facts cache.
+The background loop that fetches facts from GitHub, CI and the ticket board into the facts cache.
 
 **Unverified**:
 A thread with no evidence facts can check (no PR, ticket or deploy), so nothing checks its reports.

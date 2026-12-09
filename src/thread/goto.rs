@@ -1,7 +1,7 @@
 //! Go to a thread's session (SPEC §10.4): `feedr thread goto <id>` and the
 //! threads pane's `g` key share this one function.
 
-use super::live::{self, Live};
+use super::live::Live;
 use super::Thread;
 use crate::feed::AgentRef;
 use crate::tui::socket::Herdr;
@@ -29,7 +29,7 @@ impl std::fmt::Display for Went {
 /// Focus the pane of the newest attached session herdr has live, or resume
 /// the newest attached session in a new tab. "Newest" is by attach time.
 pub fn goto(t: &Thread, live: &Live, herdr: &mut dyn Herdr) -> Result<Went> {
-    let sessions = live::sessions(t);
+    let sessions = t.sessions();
     if let Some((session, pane_id)) = sessions
         .iter()
         .find_map(|s| live.agent(s).map(|a| (s.clone(), a.pane_id.clone())))
@@ -54,14 +54,11 @@ pub fn goto(t: &Thread, live: &Live, herdr: &mut dyn Herdr) -> Result<Went> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::thread::{Author, Evidence, Time};
+    use crate::thread::test_support::at;
+    use crate::thread::{Author, Evidence};
     use crate::tui::fake_socket::FakeHerdrSocket;
     use crate::tui::socket::{Herdr, UnixSocketClient};
     use serde_json::json;
-
-    fn at(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(&format!("2026-01-15T{s}:00+00:00")).unwrap()
-    }
 
     /// A thread with `claude:old` attached at 07:00 and `claude:new` at 08:00.
     fn thread() -> Thread {

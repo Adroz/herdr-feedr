@@ -415,3 +415,84 @@ fn without_ci_config_the_puller_never_reads_the_keychain() {
         "CI not configured"
     );
 }
+
+/// `thread pull` re-pulls a thread's deploys by number too (SPEC §10.3).
+#[test]
+fn pull_re_pulls_the_threads_deploys() {
+    let home = tempfile::tempdir().unwrap();
+    write_config(home.path(), CI_CONFIG);
+    let id = start(
+        home.path(),
+        &["Ship", "--evidence", "deploy:widget-release/7"],
+    );
+    let held = build("widget-release", 7, "failed", "Deploy lever-arm", json!({}));
+    let security = fake(
+        home.path(),
+        "security",
+        &[("find-generic-password*", Some("s3cret\n"))],
+    );
+    let curl = fake(
+        home.path(),
+        "curl",
+        &[(
+            "*/pipelines/widget-release/builds/7",
+            Some(&format!("{held}\n200")),
+        )],
+    );
+    let out = ok(thread(home.path())
+        .env("FEEDR_CURL_BIN", &curl.path)
+        .env("FEEDR_SECURITY_BIN", &security.path)
+        .args(["pull", &id]));
+    assert_eq!(out, "ship: pulled 1 deploy\n");
+    assert_eq!(curl.calls().len(), 1, "{:?}", curl.calls());
+    assert_eq!(
+        cache(home.path())["entries"]["deploy:widget-release/7"]["facts"][0],
+        json!({"fact": "deploy", "result": "failed"})
+    );
+}
+
+/// `puller --once` fails with every source's error, not only GitHub's.
+#[test]
+fn puller_once_reports_every_failing_source() {
+    let home = tempfile::tempdir().unwrap();
+    write_config(home.path(), CI_CONFIG);
+    let security = fake(
+        home.path(),
+        "security",
+        &[("find-generic-password*", Some("s3cret\n"))],
+    );
+    let curl = fake(home.path(), "curl", &[("*", None)]);
+    let gh = fake(
+        home.path(),
+        "gh",
+        &[(
+            "'api graphql'*",
+            Some(&json!({"errors": [{"message": "API rate limit exceeded"}]}).to_string()),
+        )],
+    );
+    thread(home.path())
+        .env("FEEDR_GH_BIN", &gh.path)
+        .env("FEEDR_CURL_BIN", &curl.path)
+        .env("FEEDR_SECURITY_BIN", &security.path)
+        .args(["puller", "--once"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("API rate limit exceeded"))
+        .stderr(predicates::str::contains("curl"));
+}
+
+/// Started by herdr, the puller exits once herdr's socket is gone, before
+/// it pulls anything (#66).
+#[test]
+fn the_puller_exits_when_the_herdr_that_started_it_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let gh = fake(home.path(), "gh", &[]);
+    thread(home.path())
+        .env("FEEDR_GH_BIN", &gh.path)
+        .env("HERDR_SOCKET_PATH", home.path().join("gone.sock"))
+        .arg("puller")
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .success();
+    assert!(gh.calls().is_empty(), "pulled after herdr was gone");
+}

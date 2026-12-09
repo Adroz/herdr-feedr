@@ -404,3 +404,110 @@ fn the_ignore_list_is_not_read_as_a_thread() {
         .success()
         .stderr("");
 }
+
+/// Evidence a thread owns by its branch, or by a join to evidence it owns,
+/// counts as the thread's own: it forces the state, shows in the facts and
+/// is re-pulled (SPEC §10.6).
+#[test]
+fn branch_owned_evidence_forces_the_state_and_shows_in_the_facts() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start(home.path(), &["Add retry", "--tag", "branch:add-retry"]);
+    seed_facts(
+        home.path(),
+        json!({
+            "pr:acme/widgets#12": entry("Add retry", json!([
+                {"fact": "pr", "state": "open", "draft": false},
+                {"fact": "branch", "name": "add-retry"},
+                {"fact": "ci", "status": "red"},
+            ])),
+            "deploy:widget-release/41": {
+                "source": "ci", "fetched_at": "2026-12-09T09:58:00+11:00",
+                "facts": [
+                    {"fact": "deploy", "result": "failed"},
+                    {"fact": "join", "evidence": "pr:acme/widgets#12", "via": "build metadata"},
+                ],
+            },
+        }),
+    );
+    let t = show(home.path(), &id);
+    assert_eq!(t["state"], "waiting-on-me");
+    assert_eq!(t["reasons"], json!(["ci-red"]));
+    assert_eq!(t["unverified"], false);
+    assert!(t["facts"]["pr:acme/widgets#12"].is_object(), "{t:#}");
+    assert!(t["facts"]["deploy:widget-release/41"].is_object(), "{t:#}");
+    assert_eq!(
+        refs(&t),
+        ["session:claude:sess-1"],
+        "evidence lists attached only"
+    );
+    let text = ok(thread(home.path()).args(["show", &id]));
+    assert!(text.contains("  ✗ CI red\n"), "{text}");
+    assert!(
+        text.contains("  ✗ deploy widget-release/41 failed\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn pull_re_pulls_a_pr_the_thread_owns_by_its_branch() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start(home.path(), &["Add retry", "--tag", "branch:add-retry"]);
+    seed_facts(
+        home.path(),
+        json!({"pr:acme/widgets#12": entry("Add retry", open_pr("add-retry"))}),
+    );
+    let gh_dir = home.path().join("gh");
+    std::fs::create_dir_all(&gh_dir).unwrap();
+    let reply = json!({"data": {"p0": {"pullRequest": null}}}).to_string();
+    let gh = common::FakeHerdrBin::new(&gh_dir, &[("'api graphql'*", Some(&reply))]);
+    ok(thread(home.path())
+        .env("FEEDR_GH_BIN", &gh.path)
+        .args(["pull", &id]));
+    let calls = gh.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(
+        calls[0].ends_with("-f o0=acme -f r0=widgets -F n0=12"),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_thread_with_a_branch_tag_has_a_diff_and_needs_a_gate_to_be_done() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start(home.path(), &["Add retry", "--tag", "branch:add-retry"]);
+    let mut me = common::feedr_in(home.path());
+    me.env("FEEDR_NOW", NOW).arg("thread");
+    ok(me.args(["confirm", &id]));
+    let mut me = common::feedr_in(home.path());
+    me.env("FEEDR_NOW", NOW)
+        .args(["thread", "done", &id])
+        .assert()
+        .failure()
+        .stderr(contains("has no passed gate"));
+}
+
+/// A ticket card's newest comment for me is new activity too (SPEC §10.6).
+#[test]
+fn a_dismissed_ticket_comes_back_on_a_new_comment_for_me() {
+    let home = tempfile::tempdir().unwrap();
+    let card = |comment_at: Option<&str>| {
+        let mut facts = vec![json!({"fact": "section", "name": "Doing", "done": false})];
+        if let Some(at) = comment_at {
+            facts.push(json!({"fact": "comment-for-me", "by": "Sam", "at": at}));
+        }
+        json!({"ticket:1200": {
+            "source": "tickets", "fetched_at": "2026-12-09T09:58:00+11:00",
+            "title": "Fix the login loop", "facts": facts,
+        }})
+    };
+    seed_facts(home.path(), card(Some("2026-12-08T09:00:00+11:00")));
+    ok(thread(home.path()).args(["dismiss", "ticket:1200"]));
+    assert!(unclaimed(home.path()).is_empty());
+    seed_facts(home.path(), card(Some("2026-12-08T09:00:00+11:00")));
+    assert!(
+        unclaimed(home.path()).is_empty(),
+        "same comment: still hidden"
+    );
+    seed_facts(home.path(), card(Some("2026-12-09T09:30:00+11:00")));
+    assert_eq!(unclaimed(home.path()), ["ticket:1200"]);
+}

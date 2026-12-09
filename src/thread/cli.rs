@@ -161,7 +161,6 @@ pub enum ThreadCmd {
         once: bool,
     },
     /// Go to the thread's agent session
-    #[command(hide = true)]
     Goto { id: String },
     /// Stream thread events and herdr agent status changes as NDJSON
     Watch,
@@ -361,9 +360,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Show { id, json } => {
-            let t = store.load(&id)?;
+            let mut t = store.load(&id)?;
             let archived = store.is_archived(&id);
             let facts = load_facts(&store);
+            matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, &facts);
             let ctx = context(&facts)?;
             if json {
                 println!(
@@ -404,6 +404,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 }
                 threads.extend(old.into_iter().map(|t| (t, true)));
             }
+            let all = store.list_all()?;
+            for (t, _) in &mut threads {
+                matching::fill_joined(std::slice::from_mut(t), &all, &facts);
+            }
             let mut rows: Vec<(Thread, bool, resolve::Resolved)> = threads
                 .into_iter()
                 .map(|(t, a)| {
@@ -430,7 +434,9 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 })
                 .collect();
             // Newest activity first.
-            rows.sort_by(|(a, _, _), (b, _, _)| last_at(b).cmp(&last_at(a)).then(a.id.cmp(&b.id)));
+            rows.sort_by(|(a, _, _), (b, _, _)| {
+                b.last_at().cmp(&a.last_at()).then(a.id.cmp(&b.id))
+            });
             if json {
                 let all: Vec<Value> = rows.iter().map(|(t, a, _)| to_json(t, &ctx, *a)).collect();
                 println!("{}", serde_json::to_string_pretty(&all)?);
@@ -465,6 +471,8 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 }
             }
             store.save(&lock, &t)?;
+            drop(lock);
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Dismiss { evidence } => {
             let ev: Evidence = evidence.parse()?;
@@ -499,9 +507,13 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 report,
                 reason,
             };
-            super::gate::record(&store, &id, args, &author(None, false)?)?
+            super::gate::record(&store, &id, args, &author(None, false)?)?;
+            tokens::push_from_cli(&store, clock::now()?);
         }
-        ThreadCmd::Confirm { id } => super::gate::confirm(&store, &id, &author(None, false)?)?,
+        ThreadCmd::Confirm { id } => {
+            super::gate::confirm(&store, &id, &author(None, false)?)?;
+            tokens::push_from_cli(&store, clock::now()?);
+        }
         ThreadCmd::Done { id } => {
             let facts = load_facts(&store);
             // The gate's checks need only the facts, not herdr.
@@ -510,7 +522,8 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 facts: &facts,
                 live: None,
             };
-            super::gate::done(&store, &id, &ctx, &author(None, false)?)?
+            super::gate::done(&store, &id, &ctx, &author(None, false)?)?;
+            tokens::push_from_cli(&store, ctx.now);
         }
         ThreadCmd::Archive { done_before } => {
             let before = parse_date(&done_before, "--done-before")?;
@@ -522,11 +535,19 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             }
         }
         ThreadCmd::Pull { id } => {
-            let n = super::puller::pull_thread(&store, &id, clock::now()?)?;
-            match n {
-                0 => println!("{id}: no PRs to pull"),
-                1 => println!("{id}: pulled 1 PR"),
-                n => println!("{id}: pulled {n} PRs"),
+            let p = super::puller::pull_thread(&store, &id, clock::now()?)?;
+            let parts: Vec<String> = [(p.prs, "PR"), (p.tickets, "ticket"), (p.deploys, "deploy")]
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| match n {
+                    1 => format!("1 {what}"),
+                    n => format!("{n} {what}s"),
+                })
+                .collect();
+            match (p.held, parts.is_empty()) {
+                (0, _) => println!("{id}: nothing to pull"),
+                (_, true) => println!("{id}: pulled nothing"),
+                _ => println!("{id}: pulled {}", parts.join(", ")),
             }
         }
         ThreadCmd::Puller { once } => super::puller::run(&store, once)?,
@@ -694,10 +715,6 @@ fn append_report(t: &mut Thread, r: Report, now: Time, author: &Author) {
             reason: None,
         },
     );
-}
-
-fn last_at(t: &Thread) -> Option<Time> {
-    t.entries().map(|s| s.at).max()
 }
 
 /// A thread as `show --json` and `list --json` print it. These field names

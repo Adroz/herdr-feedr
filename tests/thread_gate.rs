@@ -508,3 +508,59 @@ fn confirm_and_gate_refuse_a_final_thread() {
         .failure()
         .stderr(contains("final"));
 }
+
+/// Every verb that changes a thread's shown state reports pane tokens, so
+/// herdr's agent list never shows the old state (SPEC §10.4).
+#[test]
+fn gate_confirm_done_and_attach_report_pane_tokens() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start(home.path(), &["Add retry"]);
+    let socket = common::FakeHerdrSocket::with_results(&[(
+        "agent.list",
+        json!({"agents": [{"pane_id": "w1:p2", "agent": "claude",
+            "agent_session": {"value": "worker"}, "agent_status": "idle"}]}),
+    )]);
+    let with_herdr = |mut cmd: Command| {
+        cmd.env("HERDR_SOCKET_PATH", &socket.path);
+        cmd
+    };
+    let metadata = || {
+        socket
+            .requests()
+            .iter()
+            .filter(|r| r.starts_with("pane.report_metadata"))
+            .count()
+    };
+    let gated = start(home.path(), &["Gated one"]);
+    let steps: Vec<Vec<&str>> = vec![
+        vec!["attach", &id, "ticket:42"],
+        vec![
+            "gate",
+            &gated,
+            "--check",
+            "fresh-eyes",
+            "--outcome",
+            "fail",
+            "--sha",
+            "abc",
+            "--report",
+            "/r.md",
+        ],
+        vec!["confirm", &id],
+        vec!["done", &id],
+    ];
+    for (i, args) in steps.iter().enumerate() {
+        let before = metadata();
+        let cmd = if args[0] == "gate" {
+            overseer(home.path())
+        } else {
+            me(home.path())
+        };
+        ok(with_herdr(cmd).args(args));
+        assert!(
+            metadata() > before,
+            "step {i} ({}) reported no tokens",
+            args[0]
+        );
+    }
+}

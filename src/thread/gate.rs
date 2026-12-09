@@ -352,12 +352,14 @@ pub fn confirm(store: &Store, id: &str, author: &Author) -> Result<()> {
     store.save(&lock, &t)
 }
 
-/// Whether the thread has a diff the gate must pass: a PR, or a gate check
-/// that named a SHA or diff hash.
+/// Whether the thread has a diff the gate must pass: a PR (attached, or
+/// owned by branch or join), a `branch:` tag, or a gate check that named a
+/// SHA or diff hash.
 fn has_diff(t: &Thread) -> bool {
-    t.evidence
-        .iter()
-        .any(|a| matches!(a.evidence, Evidence::Pr { .. }))
+    super::facts::checkable(t).any(|e| matches!(e, Evidence::Pr { .. }))
+        || t.tags
+            .iter()
+            .any(|tag| tag.starts_with(super::matching::BRANCH_TAG))
         || t.entries().any(|s| {
             matches!(&s.entry, Entry::Gate { sha, diff_hash, .. } if sha.is_some() || diff_hash.is_some())
         })
@@ -416,6 +418,7 @@ pub fn done(store: &Store, id: &str, ctx: &Context, author: &Author) -> Result<(
     let lock = store.lock()?;
     let mut t = store.load(id)?;
     t.ensure_open()?;
+    super::matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, ctx.facts);
     if let Some(why) = done_blocker(&t, ctx) {
         bail!("{why}");
     }

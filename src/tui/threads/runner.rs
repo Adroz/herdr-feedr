@@ -29,7 +29,7 @@ fn spawn(mut cmd: Command) {
 /// agent as its author (an `attach` is then logged by `me`), whatever the
 /// pane's own environment holds.
 fn as_human(mut cmd: Command) -> Command {
-    for var in ["FEEDR_AGENT", "HERDR_ENV", "CLAUDE_CODE_SESSION_ID"] {
+    for var in crate::identity::IDENTITY_ENVS {
         cmd.env_remove(var);
     }
     cmd
@@ -89,7 +89,7 @@ mod tests {
             .filter(|(_, v)| v.is_none())
             .map(|(k, _)| k.to_string_lossy().into_owned())
             .collect();
-        for var in ["FEEDR_AGENT", "HERDR_ENV", "CLAUDE_CODE_SESSION_ID"] {
+        for var in crate::identity::IDENTITY_ENVS {
             assert!(removed.contains(&var.to_string()), "{var} kept");
         }
     }

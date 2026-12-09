@@ -191,6 +191,23 @@ impl Owners {
     }
 }
 
+/// Set each thread's [`Thread::joined`]: the evidence it owns by branch or
+/// join, in evidence order. `all` is every thread, live and archived, as
+/// ownership is worked out across them.
+pub fn fill_joined(threads: &mut [Thread], all: &[Thread], facts: &FactsCache) {
+    let owners = Owners::of(all, facts);
+    for t in threads {
+        let mut joined: Vec<Evidence> = owners
+            .by_ev
+            .iter()
+            .filter(|(_, (id, via))| *id == t.id && *via != Via::Attached)
+            .map(|(ev, _)| ev.clone())
+            .collect();
+        joined.sort_by_key(|e| e.to_string());
+        t.joined = joined;
+    }
+}
+
 /// Whether `ev` has one owner: PRs, tickets and deploys, not sessions.
 pub fn ownable(ev: &Evidence) -> bool {
     !matches!(ev, Evidence::Session(_))
@@ -204,7 +221,8 @@ fn branch(e: &FactEntry) -> Option<&str> {
 }
 
 /// What counts as new activity on a piece of evidence: who is asked to
-/// review it, and the newest comment that mentions me.
+/// review it, and the newest comment that mentions me (a `mention` fact, or
+/// a ticket card's `comment-for-me`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Activity {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -219,7 +237,10 @@ impl Activity {
         for f in e.map(|e| e.facts.as_slice()).unwrap_or_default() {
             match f {
                 Fact::Review { requested, .. } => a.requested.extend(requested.iter().cloned()),
-                Fact::Mention { at } => a.mention_at = a.mention_at.max(Some(*at)),
+                // A card comment for me is a mention too.
+                Fact::Mention { at } | Fact::CommentForMe { at, .. } => {
+                    a.mention_at = a.mention_at.max(Some(*at))
+                }
                 _ => {}
             }
         }

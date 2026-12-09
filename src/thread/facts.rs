@@ -317,12 +317,14 @@ pub fn source_of(ev: &Evidence) -> Option<&'static str> {
     }
 }
 
-/// Evidence that facts can check: anything but a session. A thread with
-/// none is unverified.
+/// Evidence that facts can check: anything but a session, attached or
+/// owned by branch or join ([`Thread::joined`]). A thread with none is
+/// unverified.
 pub fn checkable(t: &Thread) -> impl Iterator<Item = &Evidence> {
     t.evidence
         .iter()
         .map(|a| &a.evidence)
+        .chain(t.joined.iter())
         .filter(|e| !matches!(e, Evidence::Session(_)))
 }
 
@@ -430,10 +432,7 @@ fn short(ev: &Evidence) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn t(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap()
-    }
+    use crate::thread::test_support::t;
 
     fn entry(source: &str) -> FactEntry {
         FactEntry {

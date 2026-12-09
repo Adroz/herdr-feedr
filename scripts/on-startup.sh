@@ -4,12 +4,12 @@
 #
 # The puller (`feedr thread puller`, SPEC §10.3) runs in the background, detached from this
 # hook, and pulls GitHub every 2 minutes. Only one runs at a time: a second exits at once, so
-# starting one on every herdr start is safe.
+# starting one on every herdr start is safe. It exits once herdr's socket stops accepting connections.
 #
 # herdr's session file records a plugin pane as only its cwd and label, not its command,
-# so a restored session reopens every sidebar pane as a bare shell in the plugin root.
+# so a restored session reopens every sidebar and threads pane as a bare shell in the plugin root.
 # herdr runs this once the session is restored and its socket is ready (and again when a
-# new server takes over in a live handoff); `feedr revive-sidebars` execs the sidebar
+# new server takes over in a live handoff); `feedr revive-sidebars` execs the sidebar (or threads pane)
 # back into each of those shells, in place. See src/tui/dock.rs's `revive_sidebars`.
 #
 # No `--fit`: no client may be attached yet, so the tab width herdr reports can be its

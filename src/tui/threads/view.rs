@@ -2,6 +2,7 @@
 //! recall card in its place.
 
 use super::{hints, Group, Row, Shown, ThreadsPanel, UNCLAIMED_HINT};
+use crate::thread::clock::age;
 use crate::thread::facts::Mark;
 use crate::thread::gate;
 use crate::thread::matching::Unclaimed;
@@ -37,18 +38,6 @@ fn stale_style() -> Style {
     Style::new().fg(theme::YELLOW)
 }
 
-/// A duration as the pane shows ages: `now`, `5m`, `2h`, `3d`, `2w`.
-pub fn age(now: Time, then: Time) -> String {
-    let mins = (now - then).num_minutes().max(0);
-    match mins {
-        0 => "now".into(),
-        1..=59 => format!("{mins}m"),
-        60..=1439 => format!("{}h", mins / 60),
-        1440..=20159 => format!("{}d", mins / 1440),
-        _ => format!("{}w", mins / 10080),
-    }
-}
-
 fn reason_text(r: Reason) -> &'static str {
     match r {
         Reason::CiRed => "CI red",
@@ -60,11 +49,11 @@ fn reason_text(r: Reason) -> &'static str {
     }
 }
 
-/// The row's short reason, and whether it is a stale warning: the first
-/// stale flag's why, else the forced-state reasons, else what the newest
-/// report says the thread waits on. Once there are facts (the puller has
-/// run), a thread they can't check reads `unverified · ` before that.
-pub fn reason(s: &Shown, have_facts: bool) -> (String, bool) {
+/// The row's short reason, and whether it is a stale warning: the
+/// forced-state reasons, else the first stale flag's why, else what the
+/// newest report says the thread waits on. A thread facts can't check
+/// reads `unverified · ` before that.
+pub fn reason(s: &Shown) -> (String, bool) {
     // While a gate check runs, the row says so (yellow if stale; the card
     // says why).
     if s.resolved.state == ClaimedState::ReadyToClose
@@ -77,44 +66,43 @@ pub fn reason(s: &Shown, have_facts: bool) -> (String, bool) {
         );
     }
     let (text, stale) = said(s);
-    if have_facts && !stale && s.resolved.reasons.is_empty() && s.resolved.unverified {
+    if !stale && s.resolved.reasons.is_empty() && s.resolved.unverified {
         return (format!("unverified · {text}"), false);
     }
     (text, stale)
 }
 
 fn said(s: &Shown) -> (String, bool) {
+    if let Some(forced) = forced(s) {
+        return (forced, false);
+    }
     if let Some(st) = s.resolved.stale.first() {
         return (st.why.clone(), true);
-    }
-    if !s.resolved.reasons.is_empty() {
-        let parts: Vec<String> = s
-            .resolved
-            .reasons
-            .iter()
-            .map(|r| match (r, blocked_because(&s.thread)) {
-                (Reason::GateBlocked, Some(why)) => format!("gate blocked: {why}"),
-                _ => reason_text(*r).to_string(),
-            })
-            .collect();
-        return (parts.join(" · "), false);
     }
     let claim = s.claim.as_ref();
     let said = claim
         .and_then(|c| c.waiting_on.clone())
         .or_else(|| claim.and_then(|c| c.park_reason.clone()));
-    let text = said.unwrap_or_else(|| {
-        match s.resolved.state {
-            ClaimedState::WaitingOnMe => "needs you",
-            ClaimedState::WaitingOnOthers => "waiting",
-            ClaimedState::AgentWorking => "working",
-            ClaimedState::ReadyToClose => "ready to close",
-            ClaimedState::Parked => "parked",
-            ClaimedState::Done => "done",
-        }
-        .to_string()
-    });
+    let text = said.unwrap_or_else(|| s.resolved.state.label().to_string());
     (text, false)
+}
+
+/// Why the state was forced to needs you, in a few words; `None` when it
+/// wasn't.
+fn forced(s: &Shown) -> Option<String> {
+    if s.resolved.reasons.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = s
+        .resolved
+        .reasons
+        .iter()
+        .map(|r| match (r, blocked_because(&s.thread)) {
+            (Reason::GateBlocked, Some(why)) => format!("gate blocked: {why}"),
+            _ => reason_text(*r).to_string(),
+        })
+        .collect();
+    Some(parts.join(" · "))
 }
 
 /// Why the current gate round is blocked, from its first blocked check.
@@ -303,7 +291,7 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
                     stripe.clone(),
                     Span::styled(ellipsize(&s.thread.goal, w.saturating_sub(1)), title_style),
                 ]));
-                let (why, stale) = reason(s, panel.facts.fetched_at().is_some());
+                let (why, stale) = reason(s);
                 let when = s.claim.as_ref().map(|c| age(now, c.at)).unwrap_or_default();
                 let room = w.saturating_sub(1);
                 let why = ellipsize(&why, room.saturating_sub(when.width() + 1));
@@ -438,7 +426,13 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
         ),
         Span::styled(when, dim()),
     ]));
-    if let Some(on) = s.claim.as_ref().and_then(|c| c.waiting_on.as_deref()) {
+    // Forced to needs you, the report's waiting-on is out of date: say
+    // what forced it instead.
+    if let Some(why) = forced(s) {
+        for x in wrap(&why, w) {
+            l.push(Line::styled(x, Style::new().fg(theme::RED)));
+        }
+    } else if let Some(on) = s.claim.as_ref().and_then(|c| c.waiting_on.as_deref()) {
         for x in wrap(&format!("→ {on}"), w) {
             l.push(plain(x));
         }
@@ -551,25 +545,6 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn t(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap()
-    }
-
-    #[test]
-    fn ages_read_in_the_largest_whole_unit() {
-        let now = t("2026-01-15T09:00:00+00:00");
-        for (then, want) in [
-            ("2026-01-15T08:59:30+00:00", "now"),
-            ("2026-01-15T08:55:00+00:00", "5m"),
-            ("2026-01-15T07:00:00+00:00", "2h"),
-            ("2026-01-12T09:00:00+00:00", "3d"),
-            ("2025-12-25T09:00:00+00:00", "3w"),
-            ("2026-01-15T10:00:00+00:00", "now"),
-        ] {
-            assert_eq!(age(now, t(then)), want, "{then}");
-        }
-    }
 
     #[test]
     fn wrap_breaks_at_spaces_by_display_width() {

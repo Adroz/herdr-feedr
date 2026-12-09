@@ -34,12 +34,25 @@ impl AgentStatus {
     /// `unknown` (and anything unrecognized) must never render as done —
     /// research-doc caveat.
     pub fn parse(s: &str) -> Self {
-        match s {
-            "idle" => AgentStatus::Idle,
-            "working" => AgentStatus::Working,
-            "blocked" => AgentStatus::Blocked,
-            "done" => AgentStatus::Done,
-            _ => AgentStatus::Unknown,
+        [
+            AgentStatus::Idle,
+            AgentStatus::Working,
+            AgentStatus::Blocked,
+            AgentStatus::Done,
+        ]
+        .into_iter()
+        .find(|st| st.as_str() == s)
+        .unwrap_or(AgentStatus::Unknown)
+    }
+
+    /// The status as herdr spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentStatus::Idle => "idle",
+            AgentStatus::Working => "working",
+            AgentStatus::Blocked => "blocked",
+            AgentStatus::Done => "done",
+            AgentStatus::Unknown => "unknown",
         }
     }
 }
@@ -51,6 +64,16 @@ pub struct AgentInfo {
     /// `agent_session.value` — joins to the feed's `@agent(kind:id)` id part.
     pub session_id: String,
     pub status: AgentStatus,
+}
+
+impl AgentInfo {
+    /// The session this agent runs, as the feed and threads name it.
+    pub fn session(&self) -> crate::feed::AgentRef {
+        crate::feed::AgentRef {
+            kind: self.kind.clone(),
+            id: self.session_id.clone(),
+        }
+    }
 }
 
 /// The entries inside a method result: a bare array, or the first array-valued

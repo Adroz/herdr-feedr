@@ -3,7 +3,7 @@
 //! (`pane.report_metadata`), so herdr's own agent list can show and group
 //! by thread.
 
-use super::live::{self, Live};
+use super::live::Live;
 use super::{ClaimedState, Thread, Time};
 use crate::tui::socket::Herdr;
 use anyhow::Result;
@@ -36,12 +36,8 @@ pub fn plan(threads: &[(&Thread, ClaimedState)], live: &Live) -> Vec<PaneTokens>
     for agent in live.agents() {
         let owner = threads
             .iter()
-            .filter(|(t, _)| {
-                live::sessions(t)
-                    .iter()
-                    .any(|s| s.kind == agent.kind && s.id == agent.session_id)
-            })
-            .max_by(|(a, _), (b, _)| last_at(a).cmp(&last_at(b)).then(b.id.cmp(&a.id)));
+            .filter(|(t, _)| t.sessions().iter().any(|s| *s == agent.session()))
+            .max_by(|(a, _), (b, _)| a.last_at().cmp(&b.last_at()).then(b.id.cmp(&a.id)));
         if let Some((t, state)) = owner {
             out.push(PaneTokens {
                 pane_id: agent.pane_id.clone(),
@@ -74,12 +70,15 @@ pub fn push_from_cli(store: &super::store::Store, now: Time) {
     let Some(live) = Live::query(&mut herdr, now) else {
         return;
     };
-    let Ok(threads) = store.list_live() else {
+    let Ok(mut threads) = store.list_live() else {
         return;
     };
     // The shown state includes what facts force; a cache that doesn't
     // read counts as empty here, as the tokens are best effort.
     let facts = super::facts::FactsCache::load(store.dir()).unwrap_or_default();
+    if let Ok(all) = store.list_all() {
+        super::matching::fill_joined(&mut threads, &all, &facts);
+    }
     let ctx = super::resolve::Context {
         now,
         facts: &facts,
@@ -92,10 +91,6 @@ pub fn push_from_cli(store: &super::store::Store, now: Time) {
     let _ = push(&mut herdr, &plan(&shown, &live));
 }
 
-fn last_at(t: &Thread) -> Option<Time> {
-    t.entries().map(|s| s.at).max()
-}
-
 fn cap(s: &str) -> String {
     s.chars().take(MAX_VALUE).collect()
 }
@@ -104,14 +99,11 @@ fn cap(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::feed::AgentRef;
+    use crate::thread::test_support::{at, claude_agent};
     use crate::thread::{Author, Entry, Evidence};
     use crate::tui::fake_socket::FakeHerdrSocket;
     use crate::tui::socket::{AgentInfo, AgentStatus, UnixSocketClient};
     use serde_json::json;
-
-    fn at(s: &str) -> Time {
-        chrono::DateTime::parse_from_rfc3339(&format!("2026-01-15T{s}:00+00:00")).unwrap()
-    }
 
     fn thread(id: &str, sessions: &[&str], last: &str) -> Thread {
         let mut t = Thread::new(id.into(), id.into(), at("06:00"));
@@ -124,12 +116,7 @@ mod tests {
     }
 
     fn agent(pane: &str, session: &str) -> AgentInfo {
-        AgentInfo {
-            pane_id: pane.into(),
-            kind: "claude".into(),
-            session_id: session.into(),
-            status: AgentStatus::Working,
-        }
+        claude_agent(pane, session, AgentStatus::Working)
     }
 
     fn pairs(p: &PaneTokens) -> (String, Vec<String>) {

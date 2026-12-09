@@ -7,4 +7,4 @@ expression: "d.screen().join(\"\\n\")"
 
 ▾ Agent working 1
 ▌Add retry to the upload client
-▌says working, no live session for 2 h      2h
+▌says working, no live session for 2h       2h

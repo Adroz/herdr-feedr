@@ -109,15 +109,11 @@ impl Watcher {
     /// The thread's attached sessions, newest first, and the live panes
     /// herdr has for them, so the overseer knows where to prompt.
     fn add_sessions(&self, t: &Thread, v: &mut Value) {
-        let sessions = super::live::sessions(t);
+        let sessions = t.sessions();
         let mut agents: Vec<&AgentInfo> = self
             .agents
             .values()
-            .filter(|a| {
-                sessions
-                    .iter()
-                    .any(|s| s.kind == a.kind && s.id == a.session_id)
-            })
+            .filter(|a| sessions.iter().any(|s| *s == a.session()))
             .collect();
         agents.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
         v["sessions"] = sessions.iter().map(|s| s.to_string()).collect();
@@ -125,9 +121,9 @@ impl Watcher {
             .into_iter()
             .map(|a| {
                 json!({
-                    "session": format!("{}:{}", a.kind, a.session_id),
+                    "session": a.session().to_string(),
                     "pane_id": a.pane_id,
-                    "status": status_str(a.status),
+                    "status": a.status.as_str(),
                 })
             })
             .collect();
@@ -137,11 +133,7 @@ impl Watcher {
     fn threads_of(&self, a: &AgentInfo) -> Vec<String> {
         self.threads
             .iter()
-            .filter(|t| {
-                super::live::sessions(t)
-                    .iter()
-                    .any(|s| s.kind == a.kind && s.id == a.session_id)
-            })
+            .filter(|t| t.sessions().iter().any(|s| *s == a.session()))
             .map(|t| t.id.clone())
             .collect()
     }
@@ -150,9 +142,9 @@ impl Watcher {
         json!({
             "event": "agent_status",
             "pane_id": a.pane_id,
-            "session": format!("{}:{}", a.kind, a.session_id),
-            "status": status_str(a.status),
-            "previous": previous.map(status_str),
+            "session": a.session().to_string(),
+            "status": a.status.as_str(),
+            "previous": previous.map(AgentStatus::as_str),
             "threads": self.threads_of(a),
         })
     }
@@ -186,7 +178,7 @@ impl Watcher {
             out.push(json!({
                 "event": "agent_gone",
                 "pane_id": a.pane_id,
-                "session": format!("{}:{}", a.kind, a.session_id),
+                "session": a.session().to_string(),
                 "threads": self.threads_of(a),
             }));
         }
@@ -209,16 +201,6 @@ impl Watcher {
         let ev = self.status_event(&a, Some(previous));
         self.agents.insert(pane_id.to_string(), a);
         vec![ev]
-    }
-}
-
-fn status_str(s: AgentStatus) -> &'static str {
-    match s {
-        AgentStatus::Idle => "idle",
-        AgentStatus::Working => "working",
-        AgentStatus::Blocked => "blocked",
-        AgentStatus::Done => "done",
-        AgentStatus::Unknown => "unknown",
     }
 }
 

@@ -155,3 +155,16 @@ fn the_threads_pane_on_its_own_ignores_t() {
     d.key(KeyCode::Char('t'), KeyModifiers::NONE);
     assert_eq!(d.screen(), before);
 }
+
+/// A feed-only user never gets a threads dir: the stacked panel reads and
+/// watches the store only once `t` first shows it (#76).
+#[test]
+fn the_hidden_threads_panel_reads_nothing_until_t_shows_it() {
+    let mut d = Driver::feed_with_hidden_threads(FEED, 30, 20);
+    d.advance(std::time::Duration::from_secs(120));
+    assert!(!d.threads_dir().exists(), "created before it was shown");
+    assert_eq!(d.screen()[0], "[ ] Alpha");
+    d.key(KeyCode::Char('t'), KeyModifiers::NONE);
+    assert!(d.threads_dir().is_dir(), "watched once shown");
+    assert!(d.screen()[0].contains("need you"), "{:#?}", d.screen());
+}

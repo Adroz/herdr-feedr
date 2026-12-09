@@ -513,3 +513,13 @@ fn goto_on_a_thread_with_no_session_says_so() {
         .failure()
         .stderr(contains("thread plan-the-week has no session to go to"));
 }
+
+#[test]
+fn goto_is_listed_in_help() {
+    let home = tempfile::tempdir().unwrap();
+    thread(home.path())
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(contains("goto"));
+}

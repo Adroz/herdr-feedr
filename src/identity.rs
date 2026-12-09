@@ -13,6 +13,13 @@ use crate::feed::AgentRef;
 use crate::tui::dock::Runner;
 use anyhow::{anyhow, Result};
 
+/// The environment variables identity reads. A process that must act as
+/// the human, not the agent that started it, removes all three.
+pub const AGENT_ENV: &str = "FEEDR_AGENT";
+pub const HERDR_ENV: &str = "HERDR_ENV";
+pub const CLAUDE_SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
+pub const IDENTITY_ENVS: [&str; 3] = [AGENT_ENV, HERDR_ENV, CLAUDE_SESSION_ENV];
+
 /// Where a resolved [`Identity`] came from — reported by `feedr whoami` so a
 /// surprising ref can be traced to the thing that supplied it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,9 +34,9 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Flag => "--agent",
-            Source::Env => "FEEDR_AGENT",
+            Source::Env => AGENT_ENV,
             Source::HerdrPane => "herdr pane current",
-            Source::ClaudeSession => "CLAUDE_CODE_SESSION_ID",
+            Source::ClaudeSession => CLAUDE_SESSION_ENV,
         }
     }
 }
@@ -66,7 +73,7 @@ pub fn resolve(flag: Option<&str>, env: &dyn Env, runner: &mut dyn Runner) -> Re
             source: Source::Flag,
         });
     }
-    if let Some(raw) = env.get("FEEDR_AGENT") {
+    if let Some(raw) = env.get(AGENT_ENV) {
         let agent = AgentRef::parse(&raw)
             .ok_or_else(|| anyhow!("FEEDR_AGENT must be kind:id, got \"{raw}\""))?;
         return Ok(Identity {
@@ -76,7 +83,7 @@ pub fn resolve(flag: Option<&str>, env: &dyn Env, runner: &mut dyn Runner) -> Re
     }
     // Only inside herdr: outside it there's no socket to answer, and shelling
     // out just to fail costs a process per claim.
-    if env.get("HERDR_ENV").is_some() {
+    if env.get(HERDR_ENV).is_some() {
         if let Some(agent) = runner.run(&["pane", "current"]).ok().and_then(|out| {
             let v: serde_json::Value = serde_json::from_str(&out).ok()?;
             let pane = v.get("result")?.get("pane")?;
@@ -90,7 +97,7 @@ pub fn resolve(flag: Option<&str>, env: &dyn Env, runner: &mut dyn Runner) -> Re
             });
         }
     }
-    if let Some(id) = env.get("CLAUDE_CODE_SESSION_ID") {
+    if let Some(id) = env.get(CLAUDE_SESSION_ENV) {
         // herdr's `agent_session.value` is this same id, so the two agree by
         // construction and a claim made outside herdr still joins inside it.
         return Ok(Identity {

@@ -161,10 +161,10 @@ fn a_row_is_a_striped_title_then_a_reason_and_age() {
         .position(|l| l.starts_with("▌Add retry"))
         .unwrap();
     assert_eq!(screen[at], "▌Add retry to the uploa…");
-    assert_eq!(screen[at + 1], "▌you: rebase and fix… 2d");
+    assert_eq!(screen[at + 1], "▌unverified · you: r… 2d");
     assert_eq!(d.cell_fg(0, at as u16), crate::tui::theme::RED, "stripe");
     let bump = screen.iter().position(|l| l.starts_with("▌Bump")).unwrap();
-    assert_eq!(screen[bump + 1], "▌reviewer             1h");
+    assert_eq!(screen[bump + 1], "▌unverified · review… 1h");
     assert_eq!(d.cell_fg(0, bump as u16), crate::tui::theme::PEACH);
 }
 
@@ -279,7 +279,7 @@ fn the_pane_reloads_when_the_store_changes_and_keeps_the_cursor() {
     d.push(AppEvent::ThreadsChanged);
     let screen = d.screen();
     assert_eq!(screen[0], "3 need you · 1 working");
-    assert_eq!(screen[4], "▌needs you                                 now");
+    assert_eq!(screen[4], "▌unverified · needs you                    now");
     assert_eq!(screen[3], "▌Brand new thread", "newest report first");
     // Still on "Rename config keys", now one row further down.
     enter(&mut d);
@@ -311,7 +311,7 @@ fn the_cursor_scrolls_the_list_to_keep_the_row_in_view() {
         screen.iter().any(|l| l == "▌Docs: install guide"),
         "{screen:#?}"
     );
-    assert!(screen.iter().any(|l| l.starts_with("▌ready to close")));
+    assert!(screen.iter().any(|l| l.contains("ready to close")));
 }
 
 #[test]
@@ -425,6 +425,11 @@ fn the_card_lists_facts_one_per_line_with_their_age() {
     enter(&mut d);
     insta::assert_snapshot!("threads_card_facts_46", d.screen().join("\n"));
     let screen = d.screen();
+    assert!(
+        !screen.contains(&"→ reviewer".to_string()),
+        "facts force needs you, so the old waiting-on line goes: {screen:#?}"
+    );
+    assert_eq!(screen[4], "CI red · conflicted");
     let at = screen.iter().position(|l| l == "Facts · 3m old").unwrap();
     assert_eq!(
         screen[at + 1..at + 5],
@@ -439,6 +444,26 @@ fn the_card_lists_facts_one_per_line_with_their_age() {
 }
 
 #[test]
+fn a_thread_the_facts_cannot_check_reads_unverified_before_any_pull() {
+    let docs = thread(
+        "docs-install-guide",
+        "Docs: install guide",
+        ClaimedState::WaitingOnOthers,
+        120,
+    );
+    let d = Driver::threads(&[docs, bump_with_pr()], 46, 30);
+    let screen = d.screen();
+    let at = screen
+        .iter()
+        .position(|l| l == "▌Docs: install guide")
+        .unwrap();
+    assert_eq!(
+        screen[at + 1],
+        "▌unverified · waiting                       2h"
+    );
+}
+
+#[test]
 fn a_thread_the_facts_cannot_check_reads_unverified_once_there_are_facts() {
     let docs = thread(
         "docs-install-guide",
@@ -447,11 +472,6 @@ fn a_thread_the_facts_cannot_check_reads_unverified_once_there_are_facts() {
         120,
     );
     let mut d = Driver::threads(&[docs, bump_with_pr()], 46, 30);
-    let before = d.screen();
-    assert!(
-        !before.iter().any(|l| l.contains("unverified")),
-        "no facts yet"
-    );
     d.write_facts(&facts(&[("pr:acme/widgets#18", vec![open_pr(false)])], 1));
     d.push(AppEvent::FactsChanged);
     let screen = d.screen();
@@ -509,6 +529,48 @@ fn a_stale_report_turns_the_reason_yellow_and_keeps_the_state() {
     assert_eq!(screen[2], "▾ Ready to close 1");
     assert_eq!(screen[4], "▌says ready, PR #12 still open             30m");
     assert_eq!(d.cell_fg(1, 4), crate::tui::theme::YELLOW);
+}
+
+#[test]
+fn forced_reasons_win_over_a_stale_flag_on_the_row_and_the_card_keeps_both() {
+    let mut t = thread(
+        "add-retry",
+        "Add retry to the upload client",
+        ClaimedState::ReadyToClose,
+        30,
+    );
+    t.attach("pr:acme/widgets#12".parse().unwrap(), ago(30), &agent());
+    let mut d = Driver::threads(&[t], 46, 30);
+    d.write_facts(&facts(
+        &[(
+            "pr:acme/widgets#12",
+            vec![
+                open_pr(false),
+                Fact::Ci {
+                    status: CiStatus::Red,
+                },
+                Fact::Merge { conflicted: true },
+            ],
+        )],
+        1,
+    ));
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    assert_eq!(screen[2], "▾ Needs you 1");
+    assert_eq!(screen[4], "▌CI red · conflicted                       30m");
+    assert_ne!(
+        d.cell_fg(1, 4),
+        crate::tui::theme::YELLOW,
+        "not a stale warning"
+    );
+    down(&mut d, 1);
+    enter(&mut d);
+    let card = d.screen();
+    let stale = card
+        .iter()
+        .position(|l| l == "⚠ says ready, PR #12 still open")
+        .unwrap_or_else(|| panic!("{card:#?}"));
+    assert_eq!(d.cell_fg(0, stale as u16), crate::tui::theme::YELLOW);
 }
 
 #[test]
@@ -604,7 +666,7 @@ fn says_working_with_an_idle_session_shows_the_stale_reason_in_yellow() {
     };
     assert_eq!(
         d.screen()[row(&d) + 1],
-        "▌working                                    2h",
+        "▌unverified · working                       2h",
         "liveness unknown until herdr answers: no flag"
     );
     d.push(AppEvent::Agents(vec![herdr_agent(
@@ -616,7 +678,7 @@ fn says_working_with_an_idle_session_shows_the_stale_reason_in_yellow() {
     let r = row(&d);
     assert_eq!(
         d.screen()[r + 1],
-        "▌says working, no live session for 2 h      2h"
+        "▌says working, no live session for 2h       2h"
     );
     assert_eq!(d.cell_fg(1, r as u16 + 1), crate::tui::theme::YELLOW);
 
@@ -627,7 +689,7 @@ fn says_working_with_an_idle_session_shows_the_stale_reason_in_yellow() {
     });
     assert_eq!(
         d.screen()[r + 1],
-        "▌working                                    2h"
+        "▌unverified · working                       2h"
     );
 }
 
@@ -645,7 +707,7 @@ fn the_stale_flag_appears_as_time_passes_without_any_event() {
     assert!(
         d.screen()
             .iter()
-            .any(|l| l.contains("says working, no live session for 16 min")),
+            .any(|l| l.contains("says working, no live session for 16m")),
         "{:#?}",
         d.screen()
     );
@@ -954,6 +1016,42 @@ fn a_branch_a_thread_names_takes_the_pr_out_of_unclaimed() {
 }
 
 #[test]
+fn a_pr_a_thread_owns_by_its_branch_forces_its_state_and_o_opens_it() {
+    let mut t = thread(
+        "rename-keys",
+        "Rename config keys",
+        ClaimedState::WaitingOnOthers,
+        30,
+    );
+    waiting_on(&mut t, "reviewer");
+    t.tags = vec!["branch:rename-keys".into()];
+    let mut d = Driver::threads(&[t], 46, 24);
+    let mut c = with_unclaimed(&[]);
+    c.entries
+        .get_mut("pr:acme/gadgets#31")
+        .unwrap()
+        .facts
+        .push(Fact::Merge { conflicted: true });
+    d.write_facts(&c);
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    assert_eq!(screen[2], "▾ Needs you 1", "{screen:#?}");
+    assert_eq!(screen[4], "▌conflicted                                30m");
+    down(&mut d, 1);
+    d.key(KeyCode::Char('o'), KeyModifiers::NONE);
+    assert_eq!(
+        d.thread_runs(),
+        ["open https://github.com/acme/gadgets/pull/31"]
+    );
+    enter(&mut d);
+    assert!(
+        d.screen().contains(&"✗ conflicted".to_string()),
+        "{:#?}",
+        d.screen()
+    );
+}
+
+#[test]
 fn d_dismisses_the_evidence_under_the_cursor() {
     let mut d = unclaimed_open(46, 24);
     down(&mut d, 1);
@@ -1042,4 +1140,29 @@ fn dismissed_evidence_comes_back_marked_when_something_new_happens() {
         screen[at + 2],
         "▌new activity · acme/widgets#30            20m"
     );
+}
+
+/// The panel's watch sends `FactsChanged` for the facts cache and
+/// `ThreadsChanged` for the priorities list, in either placement (#66, #74).
+#[test]
+fn the_watch_reports_the_facts_cache_and_the_priorities_list() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let threads = dir.path().join("threads");
+    let list = dir.path().join("priorities.md");
+    std::fs::write(&list, "- [ ] one\n").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _w = super::watch(&threads, Some(&list), &tx).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+
+    crate::feed::write::write_atomic(&list, "- [ ] two\n").unwrap();
+    let ev = rx.recv_timeout(Duration::from_secs(5)).expect("an event");
+    assert_eq!(ev, AppEvent::ThreadsChanged);
+    std::thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+
+    crate::feed::write::write_atomic(&threads.join(crate::thread::facts::FILE), "{}").unwrap();
+    let ev = rx.recv_timeout(Duration::from_secs(5)).expect("an event");
+    assert_eq!(ev, AppEvent::FactsChanged);
 }

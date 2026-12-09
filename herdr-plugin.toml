@@ -72,7 +72,7 @@ command = ["bash", "scripts/on-tab-created.sh"]
 # label, not its command), so after a server restart every sidebar would come back as a
 # plain terminal. This runs once the session is restored and relaunches the sidebar in
 # each of those panes, in place. It also starts the work-threads facts puller in the
-# background (one instance at a time; see docs/SPEC.md §10.3).
+# background (one instance at a time; it exits once herdr is gone; see docs/SPEC.md §10.3).
 [[startup]]
 platforms = ["linux", "macos"]
 command = ["bash", "scripts/on-startup.sh"]

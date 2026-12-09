@@ -32,6 +32,23 @@ pub struct FactsCache {
     /// Facts by evidence (`pr:owner/repo#12`).
     #[serde(default)]
     pub entries: BTreeMap<String, FactEntry>,
+    /// PRs a bot opened for me, by PR evidence, found through the CI build
+    /// that opened them (SPEC §10.7). The GitHub source pulls their facts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub created_prs: BTreeMap<String, CreatedPr>,
+}
+
+/// The CI build that opened a PR for me.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatedPr {
+    pub source: String,
+    pub fetched_at: Time,
+    /// `<pipeline>/<build number>`.
+    pub build: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Who started the build: my CI user id.
+    pub started_by: String,
 }
 
 /// When a source last pulled, and why its newest pull failed, if it did.
@@ -43,6 +60,10 @@ pub struct SourceStatus {
     /// Why the newest pull failed; `None` when it worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why the source was not pulled (no token): its evidence is then
+    /// unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 /// What one source knows about one piece of evidence.
@@ -77,6 +98,27 @@ pub enum CiStatus {
     Pending,
 }
 
+/// How a deploy build ended, or that it hasn't yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeployResult {
+    Passed,
+    Failed,
+    Canceled,
+    Running,
+}
+
+impl DeployResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeployResult::Passed => "passed",
+            DeployResult::Failed => "failed",
+            DeployResult::Canceled => "canceled",
+            DeployResult::Running => "running",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewDecision {
@@ -106,6 +148,12 @@ pub enum Fact {
     Merge { conflicted: bool },
     /// The PR's head commit.
     Head { sha: String },
+    /// A deploy build's result, and the item it deployed (SPEC §10.7).
+    Deploy {
+        result: DeployResult,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -159,8 +207,44 @@ impl FactsCache {
             SourceStatus {
                 fetched_at: Some(at),
                 error: None,
+                skipped: None,
             },
         );
+    }
+
+    /// Replace every PR link of `source` with `links`.
+    pub fn replace_created_prs(&mut self, source: &str, links: Vec<(Evidence, CreatedPr)>) {
+        self.created_prs.retain(|_, l| l.source != source);
+        for (ev, l) in links {
+            self.created_prs.insert(ev.to_string(), l);
+        }
+    }
+
+    /// Record that `source` was not pulled, and why. Its entries stay, but
+    /// its evidence reads unverified until it pulls again.
+    pub fn source_skipped(&mut self, source: &str, why: String) {
+        let s = self
+            .sources
+            .entry(source.to_string())
+            .or_insert(SourceStatus {
+                fetched_at: None,
+                error: None,
+                skipped: None,
+            });
+        s.skipped = Some(why);
+        s.error = None;
+    }
+
+    /// Why `ev` is unverified: the source that checks it was skipped.
+    pub fn unverified(&self, ev: &Evidence) -> Option<&str> {
+        self.sources.get(checked_by(ev)?)?.skipped.as_deref()
+    }
+
+    /// Whether the source that checks `ev` has pulled at least once.
+    pub fn pulled(&self, ev: &Evidence) -> bool {
+        checked_by(ev)
+            .and_then(|s| self.sources.get(s))
+            .is_some_and(|s| s.fetched_at.is_some())
     }
 
     /// Add or replace these entries only (a re-pull of one thread).
@@ -178,6 +262,7 @@ impl FactsCache {
             .or_insert(SourceStatus {
                 fetched_at: None,
                 error: None,
+                skipped: None,
             });
         s.error = Some(why);
     }
@@ -207,6 +292,15 @@ impl FactEntry {
     }
 }
 
+/// The source that checks this kind of evidence.
+pub fn checked_by(ev: &Evidence) -> Option<&'static str> {
+    match ev {
+        Evidence::Pr { .. } => Some("github"),
+        Evidence::Deploy { .. } => Some("ci"),
+        Evidence::Ticket { .. } | Evidence::Session(_) => None,
+    }
+}
+
 /// Evidence that facts can check: anything but a session. A thread with
 /// none is unverified.
 pub fn checkable(t: &Thread) -> impl Iterator<Item = &Evidence> {
@@ -222,7 +316,17 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
     let mut out = Vec::new();
     for ev in checkable(t) {
         let name = short(ev);
+        if let Some(why) = cache.unverified(ev) {
+            out.push((Mark::Neutral, format!("{name} unverified: {why}")));
+            continue;
+        }
         let Some(entry) = cache.get(ev) else {
+            // CI fetches every deploy a thread holds, so after its first
+            // pull a deploy it has no entry for doesn't exist there.
+            if matches!(ev, Evidence::Deploy { .. }) && cache.pulled(ev) {
+                out.push((Mark::Bad, format!("{name} missing")));
+                continue;
+            }
             out.push((Mark::Neutral, format!("{name} not pulled")));
             continue;
         };
@@ -271,6 +375,14 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
                         (Mark::Good, "no conflicts".into())
                     }
                 }
+                Fact::Deploy { result, .. } => {
+                    let mark = match result {
+                        DeployResult::Passed => Mark::Good,
+                        DeployResult::Failed | DeployResult::Canceled => Mark::Bad,
+                        DeployResult::Running => Mark::Neutral,
+                    };
+                    (mark, format!("{name} {}", result.as_str()))
+                }
                 Fact::Head { .. } | Fact::Unknown => continue,
             };
             out.push(line);
@@ -283,6 +395,7 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
 fn short(ev: &Evidence) -> String {
     match ev {
         Evidence::Pr { number, .. } => format!("PR #{number}"),
+        Evidence::Deploy { pipeline, build } => format!("deploy {pipeline}/{build}"),
         other => other.to_string(),
     }
 }

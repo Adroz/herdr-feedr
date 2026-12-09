@@ -588,7 +588,7 @@ fn show_text(t: &Thread, ctx: &Context) -> String {
     for st in &r.stale {
         let _ = writeln!(out, "stale: {}", st.why);
     }
-    if r.unverified {
+    if r.unverified && facts::checkable(t).next().is_none() {
         let _ = writeln!(out, "unverified: no evidence to check");
     }
     if let Some(c) = &c {

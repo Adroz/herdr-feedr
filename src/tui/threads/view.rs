@@ -328,7 +328,8 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
             None => "Facts".to_string(),
         };
         l.push(label(&head));
-        if s.resolved.unverified {
+        // Evidence whose source was skipped says why on its own line.
+        if s.resolved.unverified && crate::thread::facts::checkable(&s.thread).next().is_none() {
             l.push(Line::from(vec![
                 Span::styled("· ", dim()),
                 Span::styled(

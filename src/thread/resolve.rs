@@ -7,7 +7,7 @@
 //! change the state. Each later feature adds its rule fn and one line in
 //! [`RULES`], and its fields to [`Context`].
 
-use super::facts::{self, CiStatus, Fact, FactsCache, PrState, ReviewDecision};
+use super::facts::{self, CiStatus, DeployResult, Fact, FactsCache, PrState, ReviewDecision};
 use super::{ClaimedState, Entry, Evidence, LogEntry, Thread, Time};
 use serde::Serialize;
 
@@ -67,7 +67,8 @@ pub struct Resolved {
     pub reasons: Vec<Reason>,
     pub stale: Vec<Stale>,
     /// The thread has no evidence facts can check (no PR, ticket or
-    /// deploy), so nothing checks its report.
+    /// deploy), or only evidence whose source was skipped (no token), so
+    /// nothing checks its report.
     pub unverified: bool,
 }
 
@@ -120,7 +121,7 @@ fn final_states(_: &Thread, _: &Context, out: &mut Resolved) -> Flow {
 /// says. Only facts on open PRs count. Also marks a thread with nothing to
 /// check as unverified.
 fn forced_by_facts(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
-    out.unverified = facts::checkable(t).next().is_none();
+    out.unverified = facts::checkable(t).all(|ev| ctx.facts.unverified(ev).is_some());
     for ev in facts::checkable(t) {
         let Some(entry) = ctx.facts.get(ev) else {
             continue;
@@ -157,7 +158,8 @@ fn claimed(t: &Thread) -> Option<ClaimedState> {
     t.claim().map(|c| c.state)
 }
 
-/// Stale rule 2: the report says ready to close, but a PR is still open.
+/// Stale rule 2: the report says ready to close, but a PR is still open,
+/// or a deploy failed, is still running or is missing from CI.
 fn ready_but_unfinished(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
     if claimed(t) != Some(ClaimedState::ReadyToClose) {
         return Flow::Continue;
@@ -173,17 +175,46 @@ fn ready_but_unfinished(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
             other => other.to_string(),
         })
         .collect();
-    if !open.is_empty() {
-        let why = match open.as_slice() {
-            [one] => format!("says ready, PR {one} still open"),
-            many => format!("says ready, {} PRs still open", many.len()),
-        };
+    let mut parts: Vec<String> = match open.as_slice() {
+        [] => Vec::new(),
+        [one] => vec![format!("PR {one} still open")],
+        many => vec![format!("{} PRs still open", many.len())],
+    };
+    parts.extend(facts::checkable(t).filter_map(|ev| unfinished_deploy(ev, ctx.facts)));
+    if !parts.is_empty() {
         out.stale.push(Stale {
             rule: StaleRule::ReadyButUnfinished,
-            why,
+            why: format!("says ready, {}", parts.join(", ")),
         });
     }
     Flow::Continue
+}
+
+/// What is unfinished about a deploy the thread holds (SPEC §10.7): it
+/// failed, was canceled or is still running, or CI has pulled and doesn't
+/// have it. Unverified, or before CI's first pull, says nothing.
+fn unfinished_deploy(ev: &Evidence, cache: &FactsCache) -> Option<String> {
+    let Evidence::Deploy { pipeline, build } = ev else {
+        return None;
+    };
+    if cache.unverified(ev).is_some() {
+        return None;
+    }
+    let what = match cache.get(ev) {
+        None if cache.pulled(ev) => "missing",
+        None => return None,
+        Some(e) => {
+            let result = e.facts.iter().find_map(|f| match f {
+                Fact::Deploy { result, .. } => Some(*result),
+                _ => None,
+            })?;
+            match result {
+                DeployResult::Passed => return None,
+                other => other.as_str(),
+            }
+        }
+    };
+    Some(format!("deploy {pipeline}/{build} {what}"))
 }
 
 /// Stale rule 3: the report says waiting on others, and nothing has

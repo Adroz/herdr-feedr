@@ -28,6 +28,8 @@ const LEAKY_VARS: &[&str] = &[
     "FEEDR_NOW",
     "FEEDR_THREAD",
     "FEEDR_GH_BIN",
+    "FEEDR_CURL_BIN",
+    "FEEDR_SECURITY_BIN",
 ];
 
 /// Hold a `feedr` child to the test's fixture, whatever the parent shell

@@ -1,10 +1,11 @@
 //! The puller (SPEC §10.3): fetches facts into the facts cache. Each
 //! source is a pure function from a raw response to cache entries
 //! ([`github`], [`ci`], [`tickets`]); this module is the thin IO around them: running
-//! `gh` and `curl`, the loop, and the one-instance lock.
+//! `gh` and `curl` ([`rest`]), the loop, and the one-instance lock.
 
 pub mod ci;
 pub mod github;
+pub mod rest;
 pub mod tickets;
 
 use super::facts::{FactEntry, FactsCache};
@@ -140,71 +141,14 @@ pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
     Ok(n)
 }
 
-/// Overrides the `curl` executable (tests point it at a fake).
-pub const CURL_ENV: &str = "FEEDR_CURL_BIN";
-
-/// Overrides the macOS `security` executable that reads the keychain.
-pub const SECURITY_ENV: &str = "FEEDR_SECURITY_BIN";
-
-fn bin(env: &str, default: &str) -> std::ffi::OsString {
-    std::env::var_os(env)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.into())
-}
-
-/// The CI token from the keychain (`security find-generic-password`), or
-/// `None` when there is none, or no keychain.
-fn ci_token(service: &str) -> Option<String> {
-    let mut cmd = std::process::Command::new(bin(SECURITY_ENV, "security"));
-    cmd.arg("find-generic-password");
-    if let Ok(user) = std::env::var("USER") {
-        cmd.args(["-a", &user]);
-    }
-    let out = cmd
-        .args(["-s", service, "-w"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let token = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (out.status.success() && !token.is_empty()).then_some(token)
-}
-
-/// GET `url` from the CI API with `curl`. The token goes in on stdin as
-/// curl config, so it never shows in the process list. A 404 is `None`.
+/// GET `url` from the CI API. A 404 is `None`.
 fn ci_get(url: &str, token: &str) -> Result<Option<Value>> {
-    use std::io::Write as _;
-    let curl = bin(CURL_ENV, "curl");
-    let mut child = std::process::Command::new(&curl)
-        .args(["-sS", "-w", r"\n%{http_code}", "--config", "-", url])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| anyhow!("cannot run {}: {e}", curl.to_string_lossy()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A curl that exits early closes its stdin; the error then shows below.
-        let _ = writeln!(stdin, "header = \"Authorization: Bearer {token}\"");
-    }
-    let out = child.wait_with_output()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (body, code) = text
-        .trim_end()
-        .rsplit_once('\n')
-        .unwrap_or(("", text.trim()));
-    match code {
-        "404" => Ok(None),
-        c if c.starts_with('2') => {
-            Ok(Some(serde_json::from_str(body).map_err(|e| {
-                anyhow!("CI answered {url} with something that isn't JSON: {e}")
-            })?))
-        }
-        _ if !out.status.success() => {
-            bail!(
-                "curl {url} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )
-        }
+    let resp = rest::get(url, token)?;
+    match resp.status {
+        404 => Ok(None),
+        200..=299 => Ok(Some(serde_json::from_str(&resp.body).map_err(|e| {
+            anyhow!("CI answered {url} with something that isn't JSON: {e}")
+        })?)),
         c => bail!("CI answered {url} with HTTP {c}"),
     }
 }
@@ -221,7 +165,7 @@ pub fn pull_ci(store: &Store, now: Time) -> Result<()> {
             c.source_unverified(ci::SOURCE, "CI not configured".into())
         });
     };
-    let Some(token) = ci_token(service) else {
+    let Some(token) = rest::keychain_token(service, None) else {
         return FactsCache::update(store.dir(), |c| {
             c.source_unverified(ci::SOURCE, "no CI token".into())
         });

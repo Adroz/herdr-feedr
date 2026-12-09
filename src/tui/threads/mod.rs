@@ -12,6 +12,7 @@ pub mod view;
 mod tests;
 
 use crate::config::SidebarConfig;
+use crate::thread::priorities::Priorities;
 use crate::thread::resolve::{self, Context, Resolved};
 use crate::thread::store::Store;
 use crate::thread::{Claim, ClaimedState, Thread, Time};
@@ -193,6 +194,10 @@ pub struct ThreadsPanel {
     /// Thread files that don't read, shown at the foot of the list.
     pub skipped: usize,
     pub error: Option<String>,
+    /// The priorities list (SPEC §10.11), re-read on every reload. A list
+    /// that doesn't read leaves every slug unknown.
+    pub priorities_path: Option<PathBuf>,
+    pub priorities: Priorities,
     /// A watched file changed; reload before the next draw.
     dirty: bool,
 }
@@ -211,6 +216,8 @@ impl ThreadsPanel {
             card_scroll: 0,
             skipped: 0,
             error: None,
+            priorities_path: None,
+            priorities: Priorities::default(),
             dirty: true,
         }
     }
@@ -239,6 +246,7 @@ impl ThreadsPanel {
         };
         self.error = None;
         self.skipped = skipped.len();
+        self.priorities = Priorities::read_or_empty(self.priorities_path.as_deref());
         let ctx = Context { now };
         let mut shown: Vec<Shown> = threads
             .into_iter()
@@ -438,6 +446,8 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> anyhow::Result<()> {
         cfg,
         Box::new(crate::tui::socket::UnixSocketClient::from_env()),
     );
-    app.threads = Some(ThreadsPanel::new(store));
+    let mut panel = ThreadsPanel::new(store);
+    panel.priorities_path = crate::thread::priorities::configured_path();
+    app.threads = Some(panel);
     crate::tui::run_app(app, rx, crate::tui::dock::THREADS_TITLE_MARKER)
 }

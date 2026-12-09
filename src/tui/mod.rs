@@ -112,7 +112,9 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     );
     let config_dir = crate::config::default_config_dir();
     let placement = crate::config::load_threads_config(&config_dir).placement();
-    app.threads = Some(threads::ThreadsPanel::new(store));
+    let mut panel = threads::ThreadsPanel::new(store);
+    panel.priorities_path = crate::thread::priorities::configured_path();
+    app.threads = Some(panel);
     app.stack = Some(stack::Stack::load(
         placement == crate::config::Placement::Stacked,
         config_dir.join(stack::STATE_FILE),

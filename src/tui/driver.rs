@@ -203,6 +203,24 @@ impl Driver {
         d
     }
 
+    /// As [`Self::threads`], with `list` as the priorities list (SPEC §10.11).
+    pub fn threads_with_priorities(
+        threads: &[crate::thread::Thread],
+        list: &str,
+        w: u16,
+        h: u16,
+    ) -> Self {
+        let mut d = Self::threads(threads, w, h);
+        std::fs::write(d.priorities_path(), list).unwrap();
+        let path = d.priorities_path();
+        if let Some(p) = d.app.threads.as_mut() {
+            p.priorities_path = Some(path);
+            p.mark_dirty();
+        }
+        d.step();
+        d
+    }
+
     /// Where a stacked driver keeps its sidebar state (the divider).
     fn sidebar_state_path(&self) -> std::path::PathBuf {
         self._dir.path().join(crate::tui::stack::STATE_FILE)
@@ -211,6 +229,11 @@ impl Driver {
     /// The kept sidebar state file's text (empty when there is none).
     pub fn sidebar_state(&self) -> String {
         std::fs::read_to_string(self.sidebar_state_path()).unwrap_or_default()
+    }
+
+    /// Where `Driver::threads_with_priorities` keeps the priorities list.
+    pub fn priorities_path(&self) -> std::path::PathBuf {
+        self._dir.path().join("priorities.md")
     }
 
     /// Where `Driver::threads` keeps its thread store.

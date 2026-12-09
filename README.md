@@ -206,8 +206,10 @@ After a herdr restart the overseer pane comes back as a bare shell, like the sid
 hooks relaunch it in place: `claude --resume <id> "<prompt to re-read the skill and restart the
 watch>"` when herdr kept the pane's Claude session id, else a fresh overseer. They type only into
 an idle shell. If herdr's own `[session] resume_agents_on_restore` brings the Claude session back
-first, the pane isn't a shell, so feedr leaves it alone: tell that session to restart
-`feedr thread watch` yourself. Close the pane (quit the agent) to stop the overseer until the next
+first, the startup hook's `ensure` finds that agent idle with no `feedr thread watch` running in
+its pane, and
+sends it the same prompt `reload` sends. A live handoff keeps the watch running, so nothing is
+sent then. Close the pane (quit the agent) to stop the overseer until the next
 herdr start; set `overseer = false` to stop it for good.
 
 After updating feedr, run `feedr thread overseer reload`: it refreshes both installed skills,

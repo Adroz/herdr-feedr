@@ -192,6 +192,9 @@ pub enum OverseerCmd {
         /// Seconds to wait for a new pane's shell before typing the launch line
         #[arg(long, default_value_t = 30)]
         wait: u64,
+        /// Milliseconds to wait for an idle overseer to take the reload prompt
+        #[arg(long, default_value_t = 300_000)]
+        timeout: u64,
     },
     /// Refresh the installed skills, then tell the running overseer to read
     /// its skill again and restart its watch
@@ -590,7 +593,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         }
         ThreadCmd::Watch => super::watch::run(&store)?,
         ThreadCmd::Overseer {
-            command: OverseerCmd::Ensure { wait },
+            command: OverseerCmd::Ensure { wait, timeout },
         } => {
             let threads = crate::config::load_threads_config(&crate::config::default_config_dir());
             if !threads.overseer {
@@ -603,7 +606,12 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 .or_else(dirs::home_dir)
                 .unwrap_or_else(|| PathBuf::from("/"));
             let mut runner = crate::tui::dock::HerdrCli::from_env();
-            let ensured = super::overseer::ensure(&mut runner, &cwd)?;
+            let ensured = super::overseer::ensure(
+                &mut runner,
+                &cwd,
+                &mut super::overseer::watch_running_below,
+                timeout,
+            )?;
             println!("{ensured}");
             if matches!(ensured, super::overseer::Ensured::Opened(_)) {
                 crate::cli::revive_until_settled(false, wait)?;

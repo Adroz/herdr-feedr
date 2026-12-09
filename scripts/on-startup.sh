@@ -22,7 +22,9 @@
 # the overseer pane, in a new unfocused tab, unless a pane labelled `feedr overseer` exists.
 # It runs after the revive and under the same lock, so a restored overseer (relaunched by
 # revive-sidebars, or still a starting shell) counts as present and never gets a twin.
-# With the overseer off it does nothing.
+# When herdr resumed the overseer's Claude session itself (`resume_agents_on_restore`), its
+# watch died with the old server: ensure finds the agent idle with no `feedr thread watch`
+# running and sends it the reload prompt. With the overseer off it does nothing.
 #
 # The puller starts before the lock is taken, so it starts even when another run holds
 # the lock and this hook exits without reviving. No `exec`: the lock (revive-lock.sh)

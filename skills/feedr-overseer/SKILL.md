@@ -28,6 +28,11 @@ your own herdr pane for as long as the human keeps you open.
 
 ## Start
 
+With `[threads] overseer = true`, feedr opens your pane itself (labelled `feedr overseer`) and
+relaunches it after a herdr restart, resuming this session with a prompt to read this skill
+again and restart the watch. Do exactly that: the old watch died with the old server. Never
+open a second overseer pane.
+
 Run the watch as a background command whose output you can read as it arrives (in Claude Code:
 the Bash tool with `run_in_background`, then wait on new lines with the Monitor tool):
 

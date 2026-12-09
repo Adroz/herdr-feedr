@@ -188,6 +188,33 @@ findings back to the working agent, and after you `feedr thread confirm <id>` ru
 closes the agent's pane and marks the thread done. Retro findings go to the thread's scratch dir
 and a findings queue (`[threads] findings_queue`, default `findings.md` in the threads dir).
 
+To keep the overseer open for good, turn on the managed overseer:
+
+```toml
+[threads]
+overseer = true
+# overseer_command = "claude"   # the agent command the pane runs (default `claude`)
+```
+
+On every herdr start, the plugin's startup hook runs `feedr thread overseer ensure`. When no pane
+is labelled `feedr overseer`, it opens one in a new tab labelled the same, without switching your
+tab, in the threads dir (or `$HOME` when that doesn't exist), running
+`claude "<prompt to use the feedr-overseer skill and follow feedr thread watch>"`. With one present
+it does nothing, so there is never a second overseer. You can run it by hand too.
+
+After a herdr restart the overseer pane comes back as a bare shell, like the sidebar. The revive
+hooks relaunch it in place: `claude --resume <id> "<prompt to re-read the skill and restart the
+watch>"` when herdr kept the pane's Claude session id, else a fresh overseer. They type only into
+an idle shell. If herdr's own `[session] resume_agents_on_restore` brings the Claude session back
+first, the pane isn't a shell, so feedr leaves it alone: tell that session to restart
+`feedr thread watch` yourself. Close the pane (quit the agent) to stop the overseer until the next
+herdr start; set `overseer = false` to stop it for good.
+
+After updating feedr, run `feedr thread overseer reload`: it refreshes both installed skills,
+then prompts the running overseer (through `herdr agent prompt --wait`) to read its skill again,
+restart `feedr thread watch` and reply with what changed. It fails, and says so, when no overseer
+is running, when the overseer is blocked, or when it doesn't finish within `--timeout` (5 minutes).
+
 ## Agent identity
 
 `feedr claim` stamps the claiming agent's ref so the sidebar can jump to its pane. The ref

@@ -177,6 +177,29 @@ pub enum ThreadCmd {
         #[command(subcommand)]
         hook: HookCmd,
     },
+    /// The managed overseer pane (`[threads] overseer = true`, SPEC §10.10)
+    Overseer {
+        #[command(subcommand)]
+        command: OverseerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OverseerCmd {
+    /// Open the overseer pane unless one labelled `feedr overseer` exists
+    /// (run by herdr's startup hook)
+    Ensure {
+        /// Seconds to wait for a new pane's shell before typing the launch line
+        #[arg(long, default_value_t = 30)]
+        wait: u64,
+    },
+    /// Refresh the installed skills, then tell the running overseer to read
+    /// its skill again and restart its watch
+    Reload {
+        /// Milliseconds to wait for the overseer to finish its turn
+        #[arg(long, default_value_t = 300_000)]
+        timeout: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -566,6 +589,34 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             println!("{}", goto::goto(&t, &live, &mut herdr)?);
         }
         ThreadCmd::Watch => super::watch::run(&store)?,
+        ThreadCmd::Overseer {
+            command: OverseerCmd::Ensure { wait },
+        } => {
+            let threads = crate::config::load_threads_config(&crate::config::default_config_dir());
+            if !threads.overseer {
+                println!("overseer is off: set `[threads] overseer = true` to keep one open");
+                return Ok(());
+            }
+            // The threads dir when it exists, else HOME.
+            let cwd = Some(store.dir().to_path_buf())
+                .filter(|d| d.is_dir())
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            let mut runner = crate::tui::dock::HerdrCli::from_env();
+            let ensured = super::overseer::ensure(&mut runner, &cwd)?;
+            println!("{ensured}");
+            if matches!(ensured, super::overseer::Ensured::Opened(_)) {
+                crate::cli::revive_until_settled(false, wait)?;
+            }
+        }
+        ThreadCmd::Overseer {
+            command: OverseerCmd::Reload { timeout },
+        } => {
+            crate::cli::install_skills(false)?;
+            let mut runner = crate::tui::dock::HerdrCli::from_env();
+            let pane_id = super::overseer::reload(&mut runner, timeout)?;
+            println!("reloaded overseer in pane {pane_id}");
+        }
         ThreadCmd::Hook { hook } => match hook {
             HookCmd::SessionStart => super::hooks::session_start(&store, std::io::stdin())?,
             HookCmd::Stop => super::hooks::stop(&store, std::io::stdin())?,

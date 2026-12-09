@@ -72,13 +72,16 @@ command = ["bash", "scripts/on-tab-created.sh"]
 # label, not its command), so after a server restart every sidebar would come back as a
 # plain terminal. This runs once the session is restored and relaunches the sidebar in
 # each of those panes, in place. It also starts the work-threads facts puller in the
-# background (one instance at a time; it exits once herdr is gone; see docs/SPEC.md §10.3).
+# background (one instance at a time; it exits once herdr is gone; see docs/SPEC.md §10.3),
+# and, with `[threads] overseer = true`, runs `feedr thread overseer ensure`: it opens the
+# overseer pane (label `feedr overseer`, in a new unfocused tab) unless one exists (§10.10).
 [[startup]]
 platforms = ["linux", "macos"]
 command = ["bash", "scripts/on-startup.sh"]
 
-# Backstop for the startup hook: sidebar and threads-pane shells still starting when its
-# wait runs out are relaunched the next time a tab is focused. Serialised with it by scripts/revive-lock.sh.
+# Backstop for the startup hook: sidebar, threads-pane and (with the overseer on) overseer
+# shells still starting when its wait runs out are relaunched the next time a tab is focused.
+# It never opens a missing overseer; only the startup hook does. Serialised with it by scripts/revive-lock.sh.
 [[events]]
 on = "tab.focused"
 platforms = ["linux", "macos"]

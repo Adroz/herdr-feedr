@@ -77,6 +77,13 @@ pub struct ThreadsConfig {
     /// Where the overseer queues retro findings (SPEC §10.10); the default
     /// is `findings.md` in the threads dir.
     pub findings_queue: Option<PathBuf>,
+    /// Keep one overseer pane open (SPEC §10.10): `feedr thread overseer
+    /// ensure` opens it, and a herdr restart relaunches it.
+    #[serde(default)]
+    pub overseer: bool,
+    /// The agent command the overseer pane runs; read through
+    /// [`ThreadsConfig::overseer_command`]. The default is `claude`.
+    pub overseer_command: Option<String>,
 }
 
 /// The `[threads.github]` table (SPEC §10.3).
@@ -173,6 +180,16 @@ pub enum Placement {
 }
 
 impl ThreadsConfig {
+    /// The command the overseer pane runs: `[threads] overseer_command`, or
+    /// `claude` when it is unset or blank.
+    pub fn overseer_command(&self) -> &str {
+        self.overseer_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or("claude")
+    }
+
     pub fn placement(&self) -> Placement {
         match self.placement.as_deref() {
             None | Some("pane") => Placement::Pane,
@@ -489,6 +506,26 @@ mod tests {
         assert_eq!(
             placement("[threads]\nplacement = \"top\"\n"),
             Placement::Pane
+        );
+    }
+
+    #[test]
+    fn the_managed_overseer_is_off_and_runs_claude_unless_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = |toml: &str| {
+            std::fs::write(dir.path().join("config.toml"), toml).unwrap();
+            load_threads_config(dir.path())
+        };
+        let c = threads("");
+        assert!(!c.overseer);
+        assert_eq!(c.overseer_command(), "claude");
+        let c = threads("[threads]\noverseer = true\noverseer_command = \"my-agent --fast\"\n");
+        assert!(c.overseer);
+        assert_eq!(c.overseer_command(), "my-agent --fast");
+        // A blank command falls back to the default.
+        assert_eq!(
+            threads("[threads]\noverseer_command = \"  \"\n").overseer_command(),
+            "claude"
         );
     }
 

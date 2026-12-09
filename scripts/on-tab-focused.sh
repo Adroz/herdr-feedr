@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# herdr-plugin.toml's `[[events]]` `tab.focused` hook: relaunch any sidebar or threads pane
-# a herdr restart left as a bare shell that the startup hook did not get to.
+# herdr-plugin.toml's `[[events]]` `tab.focused` hook: relaunch any sidebar, threads pane or
+# (with `[threads] overseer = true`) overseer pane a herdr restart left as a bare shell that the
+# startup hook did not get to. It never opens a missing overseer; on-startup.sh does that.
 #
 # On a cold boot with many tabs, some restored shells can still be starting when
 # on-startup.sh's wait runs out. This catches them the next time any tab is focused.

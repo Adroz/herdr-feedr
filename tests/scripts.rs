@@ -265,17 +265,31 @@ fn on_startup_calls(home: &Path, lock: &Path, want: usize) -> Vec<String> {
     while feedr.calls().len() < want && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let mut calls = feedr.calls();
-    calls.sort();
-    calls
+    feedr.calls()
 }
 
 #[test]
 fn on_startup_starts_the_puller_in_the_background_then_revives_sidebars() {
     let home = tempfile::tempdir().unwrap();
     let lock = home.path().join("revive.lock");
-    let calls = on_startup_calls(home.path(), &lock, 2);
-    assert_eq!(calls, ["revive-sidebars --wait 300", "thread puller"]);
+    let mut calls = on_startup_calls(home.path(), &lock, 3);
+    // The puller is backgrounded, so it can land anywhere; the rest run in
+    // order: the overseer is ensured once restored panes are relaunched, so
+    // a restored overseer shell counts as present.
+    let foreground: Vec<&String> = calls.iter().filter(|c| *c != "thread puller").collect();
+    assert_eq!(
+        foreground,
+        ["revive-sidebars --wait 300", "thread overseer ensure"]
+    );
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            "revive-sidebars --wait 300",
+            "thread overseer ensure",
+            "thread puller"
+        ]
+    );
     assert!(!lock.exists(), "the lock is released when the script exits");
 }
 

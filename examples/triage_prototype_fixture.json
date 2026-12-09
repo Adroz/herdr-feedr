@@ -1,0 +1,25 @@
+{
+  "now": "2026-12-09 15:30",
+  "threads": [
+    {"title": "Add retry to the upload client", "state": "me", "why": "CI red · conflicted", "waiting_on": "you: rebase + fix CI", "since": "2d",
+     "goal": "Uploads retry on transient errors.", "progress": "Draft PR open; tests green locally.", "next": "Rebase, get CI green, mark ready.",
+     "facts": [["PR", "#12 draft", null], ["CI", "failed", false], ["Merge", "conflicted", false]],
+     "agent": {"pane": "w1:p2", "status": "idle", "tab": "Uploads"}, "last_report": ["2d", "Draft open."], "stale": true},
+    {"title": "Rename config keys", "state": "me", "why": "changes requested", "waiting_on": "you: answer review", "since": "6h",
+     "goal": "Config keys use one naming scheme.", "progress": "Reviewer asked for a migration note.", "next": "Reply or add the note.",
+     "facts": [["PR", "#15", null], ["Review", "changes requested", false]], "agent": null, "last_report": ["6h", "Pushed review fixes."], "stale": false},
+    {"title": "Docs: install guide", "state": "close", "why": "gate passed", "waiting_on": "you: confirm done", "since": "1h",
+     "goal": "A working install guide.", "progress": "Written and verified.", "next": "Confirm done.",
+     "facts": [["Gate", "passed", true]], "agent": {"pane": "w1:p5", "status": "idle", "tab": "Docs"}, "last_report": ["1h", "Done."], "stale": false},
+    {"title": "Bump the parser dependency", "state": "others", "why": "CI running · review", "waiting_on": "CI, then reviewer", "since": "1h",
+     "goal": "Parser on the current release.", "progress": "PR open.", "next": "Wait.",
+     "facts": [["PR", "#18", null], ["CI", "running", null]], "agent": null, "last_report": ["1h", "Pushed."], "stale": false},
+    {"title": "Batch: fix 12 widgets", "state": "agent", "why": "working", "waiting_on": "agent", "since": "now",
+     "goal": "All 12 widgets pass the lint.", "progress": "7 of 12.", "next": "-", "facts": [],
+     "agent": {"pane": "w1:p7", "status": "working", "tab": "Widgets"}, "last_report": ["10m", "7/12 done."], "stale": false, "tag": "widgets"},
+    {"title": "Theme follow-up", "state": "parked", "why": "stacked on #12", "waiting_on": "Add retry to the upload client", "since": "1w",
+     "goal": "Dark theme for the new pages.", "progress": "Draft.", "next": "Unpark after #12.", "facts": [["PR", "#14 draft", null]], "agent": null, "last_report": null, "stale": false},
+    {"title": "Old spike: cache layer", "state": "unclaimed", "why": "PR, no thread", "waiting_on": "?", "since": "8w",
+     "goal": "", "progress": "", "next": "Claim, park or close.", "facts": [["PR", "#3 draft", null]], "agent": null, "last_report": null, "stale": false}
+  ]
+}

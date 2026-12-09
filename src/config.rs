@@ -67,6 +67,9 @@ pub struct ThreadsConfig {
     /// `[threads.tickets]`: the ticket-board facts source (SPEC §10.8).
     #[serde(default)]
     pub tickets: ThreadTicketsConfig,
+    /// `[threads.ci]`: the CI facts source (SPEC §10.7).
+    #[serde(default)]
+    pub ci: ThreadCiConfig,
     /// Where the threads panel goes: `"pane"` (its own pane, `feedr
     /// threads`) or `"stacked"` (above the feed in the feed sidebar).
     /// Read through [`ThreadsConfig::placement`] (SPEC §10.13).
@@ -106,6 +109,45 @@ pub struct ThreadTicketsConfig {
     pub token_service: Option<String>,
     /// The keychain account; the default is `$USER`.
     pub token_account: Option<String>,
+}
+
+/// The `[threads.ci]` table (SPEC §10.7). Every name in it (the API
+/// address, pipelines, keys, the keychain service) is the user's own.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadCiConfig {
+    /// The REST address of the CI org's pipelines: builds are listed from
+    /// `<api>/pipelines/<pipeline>/builds`. Without it the source is off.
+    pub api: Option<String>,
+    /// The keychain service that holds the CI token.
+    pub token_service: Option<String>,
+    /// My user id in CI: builds I started name it as their creator or in
+    /// their `started_by_key` meta-data.
+    pub me: Option<String>,
+    /// The pipelines whose builds the puller lists.
+    #[serde(default)]
+    pub pipelines: Vec<String>,
+    /// The meta-data key that names who started a build a bot ran for
+    /// someone.
+    pub started_by_key: Option<String>,
+    /// The meta-data key that holds the URL of the PR a build opened.
+    pub pr_key: Option<String>,
+    /// `[threads.ci.deploy]`: which builds are deploys.
+    #[serde(default)]
+    pub deploy: CiDeployConfig,
+}
+
+/// The `[threads.ci.deploy]` table: a build is a deploy when any of these
+/// match it (SPEC §10.7).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct CiDeployConfig {
+    /// Pipelines whose every build is a deploy.
+    #[serde(default)]
+    pub pipelines: Vec<String>,
+    /// A build whose message starts with this is a deploy.
+    pub message_prefix: Option<String>,
+    /// A build whose environment has this variable is a deploy; its value
+    /// is the deployed item's name.
+    pub item_env: Option<String>,
 }
 
 /// A fact a label can stand for (`[threads.github.labels]`).
@@ -402,6 +444,25 @@ mod tests {
         assert_eq!(g.labels["needs work"], LabelFact::ChangesRequested);
         assert_eq!(g.labels["merge conflict"], LabelFact::Conflicted);
         assert_eq!(g.labels["build broke"], LabelFact::CiRed);
+    }
+
+    #[test]
+    fn the_ci_table_names_pipelines_keys_and_deploy_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[threads.ci]\napi = \"https://ci.example.com/v2/organizations/acme\"\n\
+             token_service = \"ci-token\"\nme = \"user-me\"\n\
+             pipelines = [\"widget-release\"]\npr_key = \"pr-url\"\n\
+             [threads.ci.deploy]\npipelines = [\"widget-release\"]\nitem_env = \"ITEM\"\n",
+        )
+        .unwrap();
+        let c = load_threads_config(dir.path()).ci;
+        assert_eq!(c.token_service.as_deref(), Some("ci-token"));
+        assert_eq!(c.pipelines, ["widget-release"]);
+        assert_eq!(c.deploy.pipelines, ["widget-release"]);
+        assert_eq!(c.deploy.item_env.as_deref(), Some("ITEM"));
+        assert_eq!(c.started_by_key, None);
     }
 
     #[test]

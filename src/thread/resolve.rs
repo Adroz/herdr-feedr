@@ -7,7 +7,7 @@
 //! change the state. Each later feature adds its rule fn and one line in
 //! [`RULES`], and its fields to [`Context`].
 
-use super::facts::{self, CiStatus, Fact, FactsCache, PrState, ReviewDecision};
+use super::facts::{self, CiStatus, DeployResult, Fact, FactsCache, PrState, ReviewDecision};
 use super::gate;
 use super::live::{self, Live};
 use super::{ClaimedState, Entry, Evidence, LogEntry, Thread, Time};
@@ -69,7 +69,7 @@ pub struct Resolved {
     pub reasons: Vec<Reason>,
     pub stale: Vec<Stale>,
     /// Nothing checks the thread's report: it has no PR, ticket or deploy,
-    /// or every one is unverified (its source can't pull, SPEC §10.8).
+    /// or every one is unverified (its source can't pull, SPEC §10.3).
     pub unverified: bool,
 }
 
@@ -195,15 +195,17 @@ fn no_live_session(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
     Flow::Continue
 }
 
-/// Stale rule 2: the report says ready to close, but a PR is still open
-/// or a card is outside a done section.
+/// Stale rule 2: the report says ready to close, but a PR is still open,
+/// a card is outside a done section, or a deploy failed, is still running
+/// or is missing from CI. The why lists each.
 fn ready_but_unfinished(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
     if claimed(t) != Some(ClaimedState::ReadyToClose) {
         return Flow::Continue;
     }
     let mut open_prs = Vec::new();
-    let mut cards = Vec::new();
+    let mut rest = Vec::new();
     for ev in facts::checkable(t) {
+        rest.extend(unfinished_deploy(ev, ctx.facts));
         let Some(entry) = ctx.facts.get(ev) else {
             continue;
         };
@@ -214,22 +216,50 @@ fn ready_but_unfinished(t: &Thread, ctx: &Context, out: &mut Resolved) -> Flow {
         }
         for f in &entry.facts {
             if let Fact::Section { name, done: false } = f {
-                cards.push(format!("{ev} in {name}"));
+                rest.push(format!("{ev} in {name}"));
             }
         }
     }
-    let why = match (open_prs.as_slice(), cards.as_slice()) {
-        ([], []) => return Flow::Continue,
-        ([one], []) => format!("says ready, PR {one} still open"),
-        (many, []) => format!("says ready, {} PRs still open", many.len()),
-        ([], [one]) => format!("says ready, {one}"),
-        (p, c) => format!("says ready, {} items not finished", p.len() + c.len()),
+    let mut parts = match open_prs.as_slice() {
+        [] => Vec::new(),
+        [one] => vec![format!("PR {one} still open")],
+        many => vec![format!("{} PRs still open", many.len())],
     };
-    out.stale.push(Stale {
-        rule: StaleRule::ReadyButUnfinished,
-        why,
-    });
+    parts.extend(rest);
+    if !parts.is_empty() {
+        out.stale.push(Stale {
+            rule: StaleRule::ReadyButUnfinished,
+            why: format!("says ready, {}", parts.join(", ")),
+        });
+    }
     Flow::Continue
+}
+
+/// What is unfinished about a deploy the thread holds (SPEC §10.7): it
+/// failed, was canceled or is still running, or CI has pulled and doesn't
+/// have it. Unverified, or before CI's first pull, says nothing.
+fn unfinished_deploy(ev: &Evidence, cache: &FactsCache) -> Option<String> {
+    let Evidence::Deploy { pipeline, build } = ev else {
+        return None;
+    };
+    if cache.unverified(ev).is_some() {
+        return None;
+    }
+    let what = match cache.get(ev) {
+        None if cache.pulled(ev) => "missing",
+        None => return None,
+        Some(e) => {
+            let result = e.facts.iter().find_map(|f| match f {
+                Fact::Deploy { result, .. } => Some(*result),
+                _ => None,
+            })?;
+            match result {
+                DeployResult::Passed => return None,
+                other => other.as_str(),
+            }
+        }
+    };
+    Some(format!("deploy {pipeline}/{build} {what}"))
 }
 
 /// Stale rule 3: the report says waiting on others, and nothing has

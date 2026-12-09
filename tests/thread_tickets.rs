@@ -230,7 +230,8 @@ fn without_a_token_ticket_evidence_is_unverified_and_nothing_fails() {
 }
 
 /// A fake `curl` that logs its argv and its stdin (where the token goes),
-/// and answers by URL: `replies` are (case pattern, JSON) pairs.
+/// and answers by URL: `replies` are (case pattern, JSON) pairs, each
+/// followed by the HTTP status line `curl -w` adds.
 fn fake_curl(home: &Path, replies: &[(&str, Value)]) -> (PathBuf, PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let dir = home.join("curl");
@@ -243,7 +244,7 @@ fn fake_curl(home: &Path, replies: &[(&str, Value)]) -> (PathBuf, PathBuf, PathB
         arms.push_str(&format!("  {pattern}) cat '{}' ;;\n", file.display()));
     }
     let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat >> '{}'\ncase \"$*\" in\n{arms}  *) echo 'not json' ;;\nesac\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat >> '{}'\ncase \"$*\" in\n{arms}  *) echo 'not json' ;;\nesac\nprintf '\\n200\\n'\n",
         argv.display(),
         stdin.display()
     );

@@ -1,20 +1,22 @@
 //! The puller (SPEC §10.3): fetches facts into the facts cache. Each
 //! source is a pure function from a raw response to cache entries
-//! ([`github`]); this module is the thin IO around them: running `gh`, the
-//! loop, and the one-instance lock.
+//! ([`github`], [`ci`], [`tickets`]); this module is the thin IO around them: running
+//! `gh` and `curl` ([`rest`]), the loop, and the one-instance lock.
 
+pub mod ci;
 pub mod github;
+pub mod rest;
 pub mod tickets;
 
-use super::facts::FactsCache;
+use super::facts::{FactEntry, FactsCache};
 use super::store::Store;
 use super::{clock, Evidence, Time};
-use crate::config::{self, ThreadGithubConfig};
+use crate::config::{self, ThreadCiConfig, ThreadGithubConfig};
 use crate::feed::lock::{self, LockError};
 use anyhow::{anyhow, bail, Result};
 use github::Var;
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Overrides the `gh` executable (tests point it at a fake).
 pub const GH_ENV: &str = "FEEDR_GH_BIN";
@@ -22,6 +24,9 @@ pub const GH_ENV: &str = "FEEDR_GH_BIN";
 /// How often the loop pulls GitHub: one search every 2 minutes stays far
 /// inside GitHub's search and GraphQL limits.
 pub const GITHUB_EVERY: Duration = Duration::from_secs(120);
+
+/// How often the loop pulls CI (SPEC §10.7).
+pub const CI_EVERY: Duration = Duration::from_secs(300);
 
 /// Done and parked threads older than this move to the archive on each turn
 /// of the loop, even when no weekly report runs `thread archive`.
@@ -66,7 +71,8 @@ pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
     let cfg = github_config();
     let terms = github::search_terms(cfg.search.as_deref());
     let found = gh_graphql(&github::search_query(), &[Var::Str("q".into(), terms)])
-        .and_then(|resp| github::search_facts(&resp, now, &cfg.labels));
+        .and_then(|resp| github::search_facts(&resp, now, &cfg.labels))
+        .and_then(|found| with_created_prs(store, found, now, &cfg));
     match found {
         Ok(entries) => {
             let n = entries.len();
@@ -81,6 +87,38 @@ pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
             Err(e)
         }
     }
+}
+
+/// Add the PRs a bot opened for me (SPEC §10.7) that the search, which
+/// finds only PRs I authored, missed: one lookup by number.
+fn with_created_prs(
+    store: &Store,
+    mut found: Vec<(Evidence, FactEntry)>,
+    now: Time,
+    cfg: &ThreadGithubConfig,
+) -> Result<Vec<(Evidence, FactEntry)>> {
+    let links = FactsCache::load(store.dir())?.created_prs;
+    let missed: Vec<Evidence> = links
+        .keys()
+        .filter_map(|k| k.parse::<Evidence>().ok())
+        .filter(|ev| !found.iter().any(|(e, _)| e == ev))
+        .collect();
+    let prs: Vec<(&str, u64)> = missed
+        .iter()
+        .filter_map(|ev| match ev {
+            Evidence::Pr { repo, number } => Some((repo.as_str(), *number)),
+            _ => None,
+        })
+        .collect();
+    if !prs.is_empty() {
+        let (query, vars) = github::prs_query(&prs);
+        found.extend(github::prs_facts(
+            &gh_graphql(&query, &vars)?,
+            now,
+            &cfg.labels,
+        )?);
+    }
+    Ok(found)
 }
 
 /// Re-pull one thread now (`feedr thread pull <id>`): look up each of its
@@ -110,6 +148,88 @@ pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
     Ok(n)
 }
 
+/// GET `url` from the CI API. A 404 is `None`.
+fn ci_get(url: &str, token: &str) -> Result<Option<Value>> {
+    let resp = rest::get(url, token)?;
+    match resp.status {
+        404 => Ok(None),
+        200..=299 => Ok(Some(serde_json::from_str(&resp.body).map_err(|e| {
+            anyhow!("CI answered {url} with something that isn't JSON: {e}")
+        })?)),
+        c => bail!("CI answered {url} with HTTP {c}"),
+    }
+}
+
+/// One full CI pull (SPEC §10.7): list each configured pipeline's builds,
+/// fetch by number any deploy a live thread holds that the lists missed,
+/// and replace CI's entries and PR links. Without config or a token the
+/// source is unverified: nothing is fetched and its evidence reads unverified.
+/// A failed pull keeps the old entries and records the error.
+pub fn pull_ci(store: &Store, now: Time) -> Result<()> {
+    let cfg = config::load_threads_config(&config::default_config_dir()).ci;
+    let (Some(api), Some(service)) = (cfg.api.as_deref(), cfg.token_service.as_deref()) else {
+        return FactsCache::update(store.dir(), |c| {
+            c.source_unverified(ci::SOURCE, "CI not configured".into())
+        });
+    };
+    let Some(token) = rest::keychain_token(service, None) else {
+        return FactsCache::update(store.dir(), |c| {
+            c.source_unverified(ci::SOURCE, "no CI token".into())
+        });
+    };
+    match fetch_ci(store, api.trim_end_matches('/'), &token, &cfg, now) {
+        Ok(found) => FactsCache::update(store.dir(), |c| {
+            c.replace_source(ci::SOURCE, found.deploys, now);
+            c.replace_created_prs(ci::SOURCE, found.created_prs);
+        }),
+        Err(e) => {
+            let why = format!("{e:#}");
+            FactsCache::update(store.dir(), |c| c.source_failed(ci::SOURCE, why))?;
+            Err(e)
+        }
+    }
+}
+
+fn fetch_ci(
+    store: &Store,
+    api: &str,
+    token: &str,
+    cfg: &ThreadCiConfig,
+    now: Time,
+) -> Result<ci::CiFacts> {
+    let held: std::collections::BTreeSet<String> = store
+        .list_live()?
+        .iter()
+        .filter(|t| !t.claim().is_some_and(|c| c.state.is_final()))
+        .flat_map(|t| t.evidence.iter())
+        .filter(|a| matches!(a.evidence, Evidence::Deploy { .. }))
+        .map(|a| a.evidence.to_string())
+        .collect();
+    let mut out = ci::CiFacts::default();
+    for p in &cfg.pipelines {
+        let url = format!("{api}/pipelines/{p}/builds?per_page=100");
+        let resp = ci_get(&url, token)?.ok_or_else(|| anyhow!("CI has no pipeline {p}"))?;
+        let found = ci::builds_facts(p, &resp, cfg, &held, now)?;
+        out.deploys.extend(found.deploys);
+        out.created_prs.extend(found.created_prs);
+    }
+    for key in &held {
+        if out.deploys.iter().any(|(e, _)| e.to_string() == *key) {
+            continue;
+        }
+        let Ok(Evidence::Deploy { pipeline, build }) = key.parse::<Evidence>() else {
+            continue;
+        };
+        let url = format!("{api}/pipelines/{pipeline}/builds/{build}");
+        // A build CI doesn't have stays out: stale rule 2 calls it missing.
+        if let Some(resp) = ci_get(&url, token)? {
+            out.deploys
+                .push(ci::build_facts(&pipeline, &resp, cfg, now)?);
+        }
+    }
+    Ok(out)
+}
+
 /// The backstop: archive done and parked threads that finished more than
 /// [`ARCHIVE_AFTER`] before `now`. A failure is warned about, not fatal.
 fn archive_old_or_warn(store: &Store, now: Time) {
@@ -122,7 +242,8 @@ fn archive_old_or_warn(store: &Store, now: Time) {
     }
 }
 
-/// `feedr thread puller`: pull every source on its schedule, for ever
+/// `feedr thread puller`: pull every source on its schedule (GitHub every
+/// 2 minutes, CI every 5), for ever
 /// (or once with `once`, failing if the pull fails). Only one runs at a time: a second exits at once,
 /// quietly, so the startup hook can start one on every herdr start.
 pub fn run(store: &Store, once: bool) -> Result<()> {
@@ -132,14 +253,21 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
         Err(LockError::Timeout { .. }) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
+    let mut next_ci = Instant::now();
     loop {
         archive_old_or_warn(store, clock::now()?);
-        let pulled = pull_github(store, clock::now()?);
+        // CI first, so GitHub looks up the PRs CI just linked to me.
+        let mut ci = Ok(());
+        if Instant::now() >= next_ci {
+            next_ci = Instant::now() + CI_EVERY;
+            ci = pull_ci(store, clock::now()?);
+        }
+        let github = pull_github(store, clock::now()?).map(|_| ());
         tickets::pull_or_warn(store, clock::now()?);
         if once {
-            return pulled.map(|_| ());
+            return github.and(ci);
         }
-        if let Err(e) = pulled {
+        for e in [ci.err(), github.err()].into_iter().flatten() {
             eprintln!("feedr: puller: {e:#}");
         }
         std::thread::sleep(GITHUB_EVERY);

@@ -3,21 +3,15 @@
 //! facts-cache entry, and below it the thin IO that reads the token from
 //! the keychain and runs `curl`.
 
+use super::rest;
 use crate::config::{self, ThreadTicketsConfig};
 use crate::thread::facts::{Fact, FactEntry, FactsCache};
 use crate::thread::store::Store;
 use crate::thread::{Evidence, Time};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
-use std::io::Write as _;
-use std::process::{Command, Stdio};
 
 pub const SOURCE: &str = "tickets";
-
-/// Override the `security` (macOS keychain) and `curl` executables
-/// (tests point them at fakes).
-pub const SECURITY_ENV: &str = "FEEDR_SECURITY_BIN";
-pub const CURL_ENV: &str = "FEEDR_CURL_BIN";
 
 /// The task fields and story fields the source reads.
 const TASK_FIELDS: &str = "name,permalink_url,completed,modified_at,\
@@ -85,38 +79,7 @@ fn token(cfg: &ThreadTicketsConfig) -> std::result::Result<String, &'static str>
     let (Some(_), Some(service)) = (cfg.api.as_deref(), cfg.token_service.as_deref()) else {
         return Err("no ticket-board config");
     };
-    let bin = bin(SECURITY_ENV, "security");
-    let mut cmd = Command::new(&bin);
-    cmd.arg("find-generic-password");
-    if let Some(account) = cfg
-        .token_account
-        .clone()
-        .or_else(|| std::env::var("USER").ok())
-    {
-        cmd.args(["-a", &account]);
-    }
-    let out = cmd
-        .args(["-s", service, "-w"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if t.is_empty() {
-                Err("no token in the keychain")
-            } else {
-                Ok(t)
-            }
-        }
-        _ => Err("no token in the keychain"),
-    }
-}
-
-fn bin(env: &str, default: &str) -> std::ffi::OsString {
-    std::env::var_os(env)
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.into())
+    rest::keychain_token(service, cfg.token_account.as_deref()).ok_or("no token in the keychain")
 }
 
 /// The task and stories responses for card `id`.
@@ -136,29 +99,12 @@ fn fetch_card(api: &str, id: &str, token: &str) -> Result<(Value, Value)> {
     Ok((task, stories))
 }
 
-/// GET `url` with the token. The token goes to `curl` on stdin as a
-/// config line, never on its command line, so `ps` can't show it.
+/// GET `url` with the token. The board answers errors as JSON too, so any
+/// JSON body is the response; [`ticket_entry`] reads its errors.
 fn get(url: &str, token: &str) -> Result<Value> {
-    let bin = bin(CURL_ENV, "curl");
-    let mut child = Command::new(&bin)
-        .args(["-sS", "--max-time", "30", "--config", "-", url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| anyhow!("cannot run {}: {e}", bin.to_string_lossy()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-        // A curl that exits early closes the pipe; its output says why.
-        let _ = writeln!(stdin, "header = \"Authorization: Bearer {escaped}\"");
-    }
-    let out = child.wait_with_output()?;
-    serde_json::from_slice(&out.stdout).map_err(|_| {
-        anyhow!(
-            "ticket board request failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )
-    })
+    let resp = rest::get(url, token)?;
+    serde_json::from_str(&resp.body)
+        .map_err(|_| anyhow!("ticket board answered {url} with HTTP {}", resp.status))
 }
 
 /// One card's entry, from its task and stories responses. The card's

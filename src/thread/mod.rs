@@ -11,6 +11,7 @@ pub mod clock;
 pub mod goto;
 pub mod hooks;
 pub mod live;
+pub mod priorities;
 pub mod resolve;
 pub mod store;
 pub mod tokens;

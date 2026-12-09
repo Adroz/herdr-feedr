@@ -55,9 +55,41 @@ pub struct ThreadsConfig {
     /// Where thread files live. `FEEDR_THREADS_DIR` overrides it; the
     /// default is `<config dir>/threads`.
     pub dir: Option<PathBuf>,
+    /// The human's priorities list, a markdown checklist whose items may
+    /// start with a `{slug}` (SPEC §10.11). Threads only read it.
+    pub priorities_path: Option<PathBuf>,
     /// `[threads.hooks]`: the Claude Code hooks (SPEC §10.5).
     #[serde(default)]
     pub hooks: ThreadHooksConfig,
+    /// Where the threads panel goes: `"pane"` (its own pane, `feedr
+    /// threads`) or `"stacked"` (above the feed in the feed sidebar).
+    /// Read through [`ThreadsConfig::placement`] (SPEC §10.13).
+    pub placement: Option<String>,
+}
+
+/// Where the threads panel goes (SPEC §10.13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Its own pane (`feedr threads`); the feed sidebar starts with the
+    /// feed alone.
+    Pane,
+    /// Above the feed in the feed sidebar pane.
+    Stacked,
+}
+
+impl ThreadsConfig {
+    pub fn placement(&self) -> Placement {
+        match self.placement.as_deref() {
+            None | Some("pane") => Placement::Pane,
+            Some("stacked") => Placement::Stacked,
+            Some(other) => {
+                eprintln!(
+                    "feedr: warning: threads.placement \"{other}\" is not pane/stacked; using pane"
+                );
+                Placement::Pane
+            }
+        }
+    }
 }
 
 /// The `[threads.hooks]` table (SPEC §10.5).
@@ -125,6 +157,7 @@ pub fn load_sidebar_config(config_dir: &std::path::Path) -> SidebarConfig {
 pub fn load_threads_config(config_dir: &std::path::Path) -> ThreadsConfig {
     let mut c = read_file_config(config_dir).threads;
     c.dir = c.dir.filter(|p| !p.as_os_str().is_empty());
+    c.priorities_path = c.priorities_path.filter(|p| !p.as_os_str().is_empty());
     c
 }
 
@@ -302,6 +335,29 @@ mod tests {
         );
         std::fs::write(dir.path().join("config.toml"), "[threads]\ndir = \"\"\n").unwrap();
         assert_eq!(load_threads_config(dir.path()).dir, None);
+    }
+
+    #[test]
+    fn threads_placement_is_pane_unless_set_to_stacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let placement = |toml: &str| {
+            std::fs::write(dir.path().join("config.toml"), toml).unwrap();
+            load_threads_config(dir.path()).placement()
+        };
+        assert_eq!(placement(""), Placement::Pane);
+        assert_eq!(
+            placement("[threads]\nplacement = \"pane\"\n"),
+            Placement::Pane
+        );
+        assert_eq!(
+            placement("[threads]\nplacement = \"stacked\"\n"),
+            Placement::Stacked
+        );
+        // An unknown value warns and falls back, like a bad sidebar.side.
+        assert_eq!(
+            placement("[threads]\nplacement = \"top\"\n"),
+            Placement::Pane
+        );
     }
 
     #[test]

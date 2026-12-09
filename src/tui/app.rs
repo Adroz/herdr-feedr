@@ -253,6 +253,9 @@ pub struct App {
     /// The threads panel, shown in place of the feed (`feedr threads`,
     /// SPEC §10.2). `None` in the feed sidebar.
     pub threads: Option<crate::tui::threads::ThreadsPanel>,
+    /// Stacked placement (SPEC §10.13): the feed sidebar can show the
+    /// threads panel above the feed. `None` in the threads pane.
+    pub stack: Option<crate::tui::stack::Stack>,
 }
 
 impl App {
@@ -285,6 +288,7 @@ impl App {
             clicks: Default::default(),
             lock_timeout: lock::SIDEBAR_TIMEOUT,
             threads: None,
+            stack: None,
         }
     }
 

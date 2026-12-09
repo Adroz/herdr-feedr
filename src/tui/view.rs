@@ -104,7 +104,12 @@ pub fn list_layout(area: Rect, today_rows: usize) -> ListLayout {
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    let area = f.area();
+    draw_in(f, f.area(), app);
+}
+
+/// Draw the feed into `area` (the whole frame, or the part below the
+/// threads panel when stacked). Modals still cover the whole frame.
+pub fn draw_in(f: &mut Frame, area: Rect, app: &mut App) {
     if app.collapsed {
         // ~3-col rail: click anywhere restores (input.rs).
         render_collapsed_rail(f, area, app);

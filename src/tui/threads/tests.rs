@@ -520,3 +520,87 @@ fn agent_panes_get_thread_tokens_on_change_and_again_before_the_ttl() {
     d.advance(std::time::Duration::from_secs(6 * 60 * 60 + 60));
     assert_eq!(tokens(&d).len(), n + 1);
 }
+
+#[test]
+fn the_card_shows_the_priority_and_its_text() {
+    let mut t = thread(
+        "port-importer",
+        "Port the importer",
+        ClaimedState::WaitingOnMe,
+        30,
+    );
+    t.priority = Some("ship-v2".into());
+    let list = "- [ ] {ship-v2} Ship v2 of the importer\n";
+    for w in [20, 46] {
+        let mut d = Driver::threads_with_priorities(std::slice::from_ref(&t), list, w, 24);
+        down(&mut d, 1);
+        enter(&mut d);
+        insta::assert_snapshot!(format!("threads_card_priority_{w}"), d.screen().join("\n"));
+    }
+    let mut d = Driver::threads_with_priorities(&[t], list, 46, 24);
+    down(&mut d, 1);
+    enter(&mut d);
+    let screen = d.screen();
+    let at = screen.iter().position(|l| l == "Priority").unwrap();
+    assert_eq!(screen[at + 1], "ship-v2 — Ship v2 of the importer");
+}
+
+#[test]
+fn a_slug_gone_from_the_list_reads_unknown_priority() {
+    let mut t = thread(
+        "port-importer",
+        "Port the importer",
+        ClaimedState::WaitingOnMe,
+        30,
+    );
+    t.priority = Some("ship-v2".into());
+    let mut d = Driver::threads_with_priorities(&[t.clone()], "- [ ] {hire} Hire\n", 46, 24);
+    down(&mut d, 1);
+    enter(&mut d);
+    assert!(
+        d.screen()
+            .contains(&"ship-v2 — unknown priority".to_string()),
+        "{:#?}",
+        d.screen()
+    );
+
+    // No list at all reads the same, and is not an error.
+    let mut d = Driver::threads(&[t], 46, 24);
+    down(&mut d, 1);
+    enter(&mut d);
+    assert!(d
+        .screen()
+        .contains(&"ship-v2 — unknown priority".to_string()));
+}
+
+#[test]
+fn the_list_is_re_read_when_the_store_reloads() {
+    let mut t = thread(
+        "port-importer",
+        "Port the importer",
+        ClaimedState::WaitingOnMe,
+        30,
+    );
+    t.priority = Some("ship-v2".into());
+    let mut d = Driver::threads_with_priorities(&[t], "- [ ] {ship-v2} Ship v2\n", 46, 24);
+    std::fs::write(d.priorities_path(), "- [ ] {ship-v2} Ship v2 by March\n").unwrap();
+    d.push(AppEvent::ThreadsChanged);
+    down(&mut d, 1);
+    enter(&mut d);
+    assert!(d
+        .screen()
+        .contains(&"ship-v2 — Ship v2 by March".to_string()));
+}
+
+#[test]
+fn groups_stay_by_state_whatever_the_priority() {
+    let mut threads = board();
+    for t in &mut threads {
+        t.priority = Some("ship-v2".into());
+    }
+    let list = "- [ ] {ship-v2} Ship v2\n";
+    assert_eq!(
+        Driver::threads_with_priorities(&threads, list, 46, 24).screen(),
+        Driver::threads(&board(), 46, 24).screen()
+    );
+}

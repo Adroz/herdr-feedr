@@ -36,11 +36,7 @@ pub fn plan(threads: &[(&Thread, ClaimedState)], live: &Live) -> Vec<PaneTokens>
     for agent in live.agents() {
         let owner = threads
             .iter()
-            .filter(|(t, _)| {
-                t.sessions()
-                    .iter()
-                    .any(|s| s.kind == agent.kind && s.id == agent.session_id)
-            })
+            .filter(|(t, _)| t.sessions().iter().any(|s| *s == agent.session()))
             .max_by(|(a, _), (b, _)| a.last_at().cmp(&b.last_at()).then(b.id.cmp(&a.id)));
         if let Some((t, state)) = owner {
             out.push(PaneTokens {

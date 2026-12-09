@@ -113,11 +113,7 @@ impl Watcher {
         let mut agents: Vec<&AgentInfo> = self
             .agents
             .values()
-            .filter(|a| {
-                sessions
-                    .iter()
-                    .any(|s| s.kind == a.kind && s.id == a.session_id)
-            })
+            .filter(|a| sessions.iter().any(|s| *s == a.session()))
             .collect();
         agents.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
         v["sessions"] = sessions.iter().map(|s| s.to_string()).collect();
@@ -125,7 +121,7 @@ impl Watcher {
             .into_iter()
             .map(|a| {
                 json!({
-                    "session": format!("{}:{}", a.kind, a.session_id),
+                    "session": a.session().to_string(),
                     "pane_id": a.pane_id,
                     "status": status_str(a.status),
                 })
@@ -137,11 +133,7 @@ impl Watcher {
     fn threads_of(&self, a: &AgentInfo) -> Vec<String> {
         self.threads
             .iter()
-            .filter(|t| {
-                t.sessions()
-                    .iter()
-                    .any(|s| s.kind == a.kind && s.id == a.session_id)
-            })
+            .filter(|t| t.sessions().iter().any(|s| *s == a.session()))
             .map(|t| t.id.clone())
             .collect()
     }
@@ -150,7 +142,7 @@ impl Watcher {
         json!({
             "event": "agent_status",
             "pane_id": a.pane_id,
-            "session": format!("{}:{}", a.kind, a.session_id),
+            "session": a.session().to_string(),
             "status": status_str(a.status),
             "previous": previous.map(status_str),
             "threads": self.threads_of(a),
@@ -186,7 +178,7 @@ impl Watcher {
             out.push(json!({
                 "event": "agent_gone",
                 "pane_id": a.pane_id,
-                "session": format!("{}:{}", a.kind, a.session_id),
+                "session": a.session().to_string(),
                 "threads": self.threads_of(a),
             }));
         }

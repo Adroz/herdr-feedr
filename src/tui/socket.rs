@@ -53,6 +53,16 @@ pub struct AgentInfo {
     pub status: AgentStatus,
 }
 
+impl AgentInfo {
+    /// The session this agent runs, as the feed and threads name it.
+    pub fn session(&self) -> crate::feed::AgentRef {
+        crate::feed::AgentRef {
+            kind: self.kind.clone(),
+            id: self.session_id.clone(),
+        }
+    }
+}
+
 /// The entries inside a method result: a bare array, or the first array-valued
 /// field of a result object (the research doc pins the entry shape but not the
 /// envelope, so read tolerantly).

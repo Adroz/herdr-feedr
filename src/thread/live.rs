@@ -13,13 +13,9 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct Live {
-    /// herdr's agents, keyed by `kind:session-id`.
-    agents: HashMap<String, AgentInfo>,
-    last_working: HashMap<String, Time>,
-}
-
-fn key(kind: &str, id: &str) -> String {
-    format!("{kind}:{id}")
+    /// herdr's agents, keyed by session.
+    agents: HashMap<AgentRef, AgentInfo>,
+    last_working: HashMap<AgentRef, Time>,
 }
 
 impl Live {
@@ -38,9 +34,9 @@ impl Live {
     /// Replace the agent set with herdr's latest. A session working before
     /// or now was last seen working at `now`.
     pub fn update<'a>(&mut self, agents: impl IntoIterator<Item = &'a AgentInfo>, now: Time) {
-        let next: HashMap<String, AgentInfo> = agents
+        let next: HashMap<AgentRef, AgentInfo> = agents
             .into_iter()
-            .map(|a| (key(&a.kind, &a.session_id), a.clone()))
+            .map(|a| (a.session(), a.clone()))
             .collect();
         for (k, a) in self.agents.iter().chain(next.iter()) {
             if a.status == AgentStatus::Working {
@@ -52,7 +48,7 @@ impl Live {
 
     /// The session's agent, when herdr has it in a pane.
     pub fn agent(&self, session: &AgentRef) -> Option<&AgentInfo> {
-        self.agents.get(&key(&session.kind, &session.id))
+        self.agents.get(session)
     }
 
     pub fn working(&self, session: &AgentRef) -> bool {
@@ -61,9 +57,7 @@ impl Live {
     }
 
     pub fn last_working(&self, session: &AgentRef) -> Option<Time> {
-        self.last_working
-            .get(&key(&session.kind, &session.id))
-            .copied()
+        self.last_working.get(session).copied()
     }
 
     /// Every agent herdr has, in pane-id order.

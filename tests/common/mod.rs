@@ -26,6 +26,7 @@ const LEAKY_VARS: &[&str] = &[
     "FEEDR_LOCK_TIMEOUT_MS",
     "FEEDR_THREADS_DIR",
     "FEEDR_NOW",
+    "FEEDR_THREAD",
 ];
 
 /// Hold a `feedr` child to the test's fixture, whatever the parent shell

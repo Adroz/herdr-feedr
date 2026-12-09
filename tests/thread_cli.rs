@@ -472,7 +472,6 @@ fn verbs_not_built_yet_say_so() {
         vec!["attach", "x", "pr:acme/widgets#1"],
         vec!["confirm", "x"],
         vec!["watch"],
-        vec!["hook", "stop"],
         vec!["list", "--archived"],
     ] {
         thread(home.path())

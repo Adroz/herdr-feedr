@@ -186,7 +186,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
 
-The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `pull`, `goto`, `watch`, `hook session-start|stop`) and the `list --priority`, `--done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
+The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `pull`, `goto`, `watch`) and the `list --priority`, `--done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
 
 ### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
 
@@ -202,7 +202,18 @@ _Not built yet._
 
 ### 10.5 Claude Code hooks ([#68](https://github.com/Adroz/herdr-feedr/issues/68))
 
-_Not built yet._
+`feedr thread hook session-start` and `feedr thread hook stop` are Claude Code hook commands (the README shows the `settings.json` entries). Each reads the hook JSON on stdin and uses `session_id` (as the session `claude:<session_id>`), `transcript_path` and, for Stop, `stop_hook_active`. A session's threads are the live threads that hold it as `session:` evidence and are not done or parked.
+
+**SessionStart.** If `FEEDR_THREAD` names a thread, the session is attached to it first: `session:claude:<id>` evidence and an `attach` log entry by the session, under the store lock. A thread that doesn't exist or is final fails the hook. Then, if the session has threads, it prints `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": …}}`: for each thread its id, goal and last report (time, author, state, who it waits on, progress, next), and the instruction to continue it and report with `feedr thread report`. A session with no thread prints nothing.
+
+**Stop.** It prints `{"decision": "block", "reason": …}` (exit 0), which keeps the session going with the reason as its prompt, when either holds:
+
+- **Unreported outward action.** The transcript has a Bash command matching an outward-action pattern after the last report command (`feedr thread report`, `start` or `park`). A command whose tool result is an error counts as not run, so a failed report doesn't count. With threads, the reason lists the commands and the thread ids to report on; with none, it asks the session to `feedr thread start` one.
+- **Agent working.** A thread's newest report claims `agent-working` and was written by this session. A newer report by anyone else, or any other state, clears it.
+
+Otherwise it prints nothing and the session stops. If `stop_hook_active` is true (the session is already going on because a Stop hook blocked it), it never blocks, so a session that can't report can't loop for ever. A transcript that can't be read is warned about on stderr and treated as empty.
+
+**Patterns.** An outward-action pattern is words. It matches a command when one simple command in it (split at `&&`, `||`, `;`, `|` and new lines, leading `VAR=value` skipped) starts with the pattern's first word, compared by file name, and holds the other words as whole words in order: `git push` matches `cd repo && git -C repo push`, not `git commit -m "push later"`. The defaults are `git push`, `gh pr create`, `gh pr comment` and `gh pr review`. `[threads.hooks] outward_actions = […]` in `config.toml` replaces them, for example to add a deploy command.
 
 ### 10.6 Unclaimed evidence: attach and dismiss ([#69](https://github.com/Adroz/herdr-feedr/issues/69))
 

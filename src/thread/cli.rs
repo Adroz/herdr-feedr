@@ -148,8 +148,7 @@ pub enum ThreadCmd {
     /// Stream thread events as NDJSON
     #[command(hide = true)]
     Watch,
-    /// Claude Code hook entry points
-    #[command(hide = true)]
+    /// Claude Code hook entry points: hook JSON on stdin (SPEC §10.5)
     Hook {
         #[command(subcommand)]
         hook: HookCmd,
@@ -158,7 +157,9 @@ pub enum ThreadCmd {
 
 #[derive(Subcommand)]
 pub enum HookCmd {
+    /// Attach the session to $FEEDR_THREAD, then tell it its threads
     SessionStart,
+    /// Block a stop that leaves work unreported
     Stop,
 }
 
@@ -385,7 +386,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         ThreadCmd::Pull { .. } => return not_built("pull", "10.3"),
         ThreadCmd::Goto { .. } => return not_built("goto", "10.4"),
         ThreadCmd::Watch => return not_built("watch", "10.10"),
-        ThreadCmd::Hook { .. } => return not_built("hook", "10.5"),
+        ThreadCmd::Hook { hook } => match hook {
+            HookCmd::SessionStart => super::hooks::session_start(&store, std::io::stdin())?,
+            HookCmd::Stop => super::hooks::stop(&store, std::io::stdin())?,
+        },
     }
     Ok(())
 }

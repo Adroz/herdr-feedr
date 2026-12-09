@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"sess-1","message":{"role":"user","content":"What does the --fast flag do?"}}
+{"type":"assistant","sessionId":"sess-1","message":{"role":"assistant","content":[{"type":"text","text":"It skips the tests."}]}}

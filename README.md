@@ -127,6 +127,38 @@ agents may release only their own claims, while you (and the sidebar's `[ Releas
 on a claimed item's edit modal) may release anyone's. In the sidebar, an `@agent` sub-line carries
 a live marker when herdr can see that session — no marker means "not visible", never "dead".
 
+## Claude Code hooks
+
+Two hooks keep work threads honest (SPEC §10.5). `SessionStart` tells a resumed session which
+thread it is on, with the thread's goal and last report, so it carries on instead of starting a
+new one. `Stop` blocks a session from stopping when it pushed, opened a PR or commented after its
+last `feedr thread report`, or when its last report still says `agent-working`. A session with no
+thread that took no outward action stops freely, so a quick question makes no thread.
+
+Add both to `~/.claude/settings.json` (or a project's `.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "feedr thread hook session-start" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "feedr thread hook stop" }] }
+    ]
+  }
+}
+```
+
+The `Stop` hook counts `git push`, `gh pr create`, `gh pr comment` and `gh pr review` as outward
+actions. To count your deploy command too, list every pattern in `config.toml`; the list replaces
+the defaults:
+
+```toml
+[threads.hooks]
+outward_actions = ["git push", "gh pr create", "gh pr comment", "gh pr review", "deploy-tool run"]
+```
+
 ## Copying text
 
 In the edit modal and the read-only Done archive and file views, dragging over text copies it on release; a double-click copies the word under the pointer and a triple-click the whole line. Ctrl+C copies the current selection again. For anything else on screen, including the sidebar list, use herdr copy mode: `prefix+[`, then `v` to select and `y` to copy.

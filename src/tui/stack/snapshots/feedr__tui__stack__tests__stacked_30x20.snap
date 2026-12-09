@@ -1,17 +1,16 @@
 ---
 source: src/tui/stack/tests.rs
-assertion_line: 58
 expression: "s.join(\"\\n\")"
 ---
 1 need you · 0 working
 
 ▾ Needs you 1
 ▌Add retry
-▌needs you                 30m
+▌unverified · needs you    30m
 
 ▾ Ready to close 1
 ▌Docs: install
-▌ready to close             1h
+▌unverified · ready to clo… 1h
 
 ── ▼ feed ────────────────────
 [ ] Alpha

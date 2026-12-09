@@ -6,7 +6,7 @@ expression: "d.screen().join(\"\\n\")"
 
 bump-parser
 Needs you · 1h
-→ reviewer
+CI red · conflicted
 Goal
 Bump the parser dependency
 Last report

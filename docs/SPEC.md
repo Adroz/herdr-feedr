@@ -186,7 +186,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
 
-`attach`, `dismiss` and `list --unclaimed` are §10.6. The other v1 verbs (`gate`, `confirm`, `done`, `archive`, `pull`, `goto`, `watch`) and the `list --done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
+`attach`, `dismiss` and `list --unclaimed` are §10.6. The other v1 verbs (`gate`, `confirm`, `done`, `archive`, `watch`) and the `list --done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
 
 ### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
 
@@ -200,7 +200,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **Recall card.** Enter on a thread replaces the list with its card; Esc (or Enter, or Backspace) goes back to the list. The card reads, top to bottom: `← Esc back`; the thread id (bold); the group and the age of the newest report; `→ <waiting on>`; one yellow `⚠ <why>` line per stale flag; then Goal, Progress, Next and Parked because, each a dim label over its wrapped value, skipping empty ones; Last report (`<age> ago by <author>`, or `just now by <author>`); Facts (§10.3); Sessions (the attached `kind:session-id` evidence, one per line); and a hint line of the built keys below. ↑/↓ scroll a card taller than the pane. If the thread is finished or archived while its card is open, the pane goes back to the list.
 
-**Keys.** The key map is fixed: `↑`/`k`, `↓`/`j`, `Tab` (next group header), `Enter`, `Esc`, `q` (quit), `g` go to session (§10.4), `r` re-pull and `o` open PR (§10.3), `a` attach and `d` dismiss (§10.6), `p` prompt, `s` start session and `R` refresh (reserved for steering). A key whose feature isn't built does nothing and is left out of the hints. Today `g`, `p`, `s` and `R` are not built. `a` and `d` act only on unclaimed evidence rows, so the card never hints them.
+**Keys.** The key map is fixed: `↑`/`k`, `↓`/`j`, `Tab` (next group header), `Enter`, `Esc`, `q` (quit), `g` go to session (§10.4), `r` re-pull and `o` open PR (§10.3), `a` attach and `d` dismiss (§10.6), `p` prompt, `s` start session and `R` refresh (reserved for steering). A key whose feature isn't built does nothing and is left out of the hints. Today `p`, `s` and `R` are not built. `a` and `d` act only on unclaimed evidence rows, so the card never hints them.
 
 ### 10.3 GitHub facts, forced state and stale rules ([#66](https://github.com/Adroz/herdr-feedr/issues/66))
 
@@ -226,7 +226,13 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 ### 10.4 Agent liveness and go to session ([#67](https://github.com/Adroz/herdr-feedr/issues/67))
 
-_Not built yet._
+**Liveness.** A session is live when herdr has it in a pane (`agent.list`, matched on `kind:session-id`), and working when herdr reports it `working`. The threads pane takes both from the sidebar's socket subscriber (§3), including its resync on every new stream. When herdr reports `events_lost` (it dropped pushes the subscriber was too slow for), the subscriber resyncs and opens a fresh stream at once, without the reconnect backoff and without reporting the socket down. `feedr thread show` and `list` ask herdr once per run. When herdr doesn't answer, liveness is unknown and no liveness rule applies.
+
+**Stale rule 1.** A thread whose newest report says `agent-working` needs at least one attached session that herdr reports `working`. With none, it is flagged stale once more than 15 minutes have passed since the newer of that report and the last time an attached session was seen working: `says working, no live session for 2 h` (`16 min`, `2 h`, `3 d`). The pane remembers when it last saw each session working while it runs; a CLI run, or a pane that just started, counts from the report. The pane resolves states again every minute, so the flag appears without any event. The state is not changed.
+
+**Go to session.** `feedr thread goto <id>` and `g` in the threads pane (on the card, or on a thread row) focus the pane of the newest attached session herdr has live (`agent.focus`), newest by attach time. With none live, they resume the newest attached session in a new tab, as the feed sidebar's @agent click does (§3). A thread with no session, or a resume herdr refuses, fails with the reason and the manual resume command; the pane shows it in red until the next key. `goto` prints `focused <session> in <pane>` or `resumed <session> in a new tab`.
+
+**Tokens.** Each pane herdr has an agent in, whose session a thread holds, gets two display-only tokens through `pane.report_metadata` (source `herdr-feedr`, TTL 24 h): `feedr_thread=<id>` and `feedr_state=<shown state>`. A session on more than one thread takes the thread with the newest log entry. `start`, `report` and `park` report the tokens after they write; herdr not answering is not an error. The threads pane reports a pane's tokens as soon as they change (a new state, a new agent pane) and every pane again every 6 hours, inside the TTL. herdr drops tokens on a restart; the next change or refresh sets them again.
 
 ### 10.5 Claude Code hooks ([#68](https://github.com/Adroz/herdr-feedr/issues/68))
 

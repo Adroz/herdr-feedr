@@ -505,3 +505,27 @@ fn a_bad_clock_override_is_an_error() {
         .failure()
         .stderr(contains("FEEDR_NOW"));
 }
+
+#[test]
+fn goto_without_herdr_names_the_resume_command() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start(home.path(), "Add retry");
+    let gone = home.path().join("no-herdr.sock");
+    thread(home.path())
+        .env("HERDR_SOCKET_PATH", &gone)
+        .args(["goto", &id])
+        .assert()
+        .failure()
+        .stderr(contains("resume manually: claude --resume sess-1"));
+}
+
+#[test]
+fn goto_on_a_thread_with_no_session_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ok(thread(home.path()).args(["start", "Plan the week"]));
+    thread(home.path())
+        .args(["goto", id.trim()])
+        .assert()
+        .failure()
+        .stderr(contains("thread plan-the-week has no session to go to"));
+}

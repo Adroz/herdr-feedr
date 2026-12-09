@@ -23,3 +23,11 @@ Behaviour of herdr's CLI and socket that feedr depends on, verified live against
 - `pane.agent_status_changed` is **per pane**: subscribe once per agent pane, or no status pushes arrive.
 - A second `events.subscribe` on the same connection makes herdr **close the connection**. To change the subscription set, open a new connection.
 - `layout.updated` carries the tab id and its pane ids.
+- herdr overruns a slow subscriber with `events_lost` and then closes the stream. The frame's exact shape isn't in the schema, so feedr treats a frame whose `event`, `type` or `error.code` is `events_lost` as that notice: it resyncs `agent.list` and opens a new subscription at once.
+
+## Pane metadata
+
+- `pane.report_metadata {pane_id, source, tokens, ttl_ms}` (CLI: `pane report-metadata <pane> --source ID --token NAME=VALUE --ttl-ms N`) sets display-only tokens on a pane and answers `{"type": "ok"}`. It doesn't focus the pane or switch tabs. Verified live on herdr 0.9.3.
+- The tokens show up in `pane.list` under each pane's `tokens` object, beside other plugins' tokens. Each `source` keeps its own.
+- Limits from the schema: at most 16 tokens per report, names match `^[A-Za-z0-9_-]{1,32}$`, `ttl_ms` is 1 to 86 400 000 (24 h). Research also notes values are capped at 80 characters and 32 tokens are kept per pane. Tokens are lost on a server restart.
+- feedr reports as source `herdr-feedr`, with `feedr_thread` and `feedr_state` (SPEC §10.4).

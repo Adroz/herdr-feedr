@@ -161,7 +161,6 @@ pub enum ThreadCmd {
         once: bool,
     },
     /// Go to the thread's agent session
-    #[command(hide = true)]
     Goto { id: String },
     /// Stream thread events and herdr agent status changes as NDJSON
     Watch,

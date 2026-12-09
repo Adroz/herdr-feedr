@@ -1141,3 +1141,28 @@ fn dismissed_evidence_comes_back_marked_when_something_new_happens() {
         "▌new activity · acme/widgets#30            20m"
     );
 }
+
+/// The panel's watch sends `FactsChanged` for the facts cache and
+/// `ThreadsChanged` for the priorities list, in either placement (#66, #74).
+#[test]
+fn the_watch_reports_the_facts_cache_and_the_priorities_list() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let threads = dir.path().join("threads");
+    let list = dir.path().join("priorities.md");
+    std::fs::write(&list, "- [ ] one\n").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _w = super::watch(&threads, Some(&list), &tx).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+
+    crate::feed::write::write_atomic(&list, "- [ ] two\n").unwrap();
+    let ev = rx.recv_timeout(Duration::from_secs(5)).expect("an event");
+    assert_eq!(ev, AppEvent::ThreadsChanged);
+    std::thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+
+    crate::feed::write::write_atomic(&threads.join(crate::thread::facts::FILE), "{}").unwrap();
+    let ev = rx.recv_timeout(Duration::from_secs(5)).expect("an event");
+    assert_eq!(ev, AppEvent::FactsChanged);
+}

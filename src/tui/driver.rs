@@ -212,6 +212,25 @@ impl Driver {
         d
     }
 
+    /// The feed sidebar over `feed` as `feedr sidebar` starts it with the
+    /// stacked threads panel hidden: the panel waits to be shown before it
+    /// reads or watches the (empty) thread store.
+    pub fn feed_with_hidden_threads(feed: &str, w: u16, h: u16) -> Self {
+        let mut d = Self::new(feed, w, h);
+        let store = crate::thread::store::Store::new(d.threads_dir());
+        d.app.threads = Some(
+            crate::tui::threads::ThreadsPanel::new(store)
+                .with_runner(Box::new(d.thread_runs.clone()))
+                .deferred(d.tx.clone()),
+        );
+        d.app.stack = Some(crate::tui::stack::Stack::load(
+            false,
+            d.sidebar_state_path(),
+        ));
+        d.step();
+        d
+    }
+
     /// As [`Self::threads`], with `list` as the priorities list (SPEC §10.11).
     pub fn threads_with_priorities(
         threads: &[crate::thread::Thread],

@@ -247,6 +247,13 @@ pub struct ThreadsPanel {
     pushed_at: Option<Time>,
     /// The outcome of the last `g`, shown until the next key.
     pub notice: Option<String>,
+    /// The panel reads the store and pushes tokens only once started. The
+    /// feed sidebar starts it when the stacked panel is first shown, so a
+    /// feed-only user never gets a threads dir (SPEC §10.13).
+    started: bool,
+    /// Where [`Self::start`] sends file changes, when it should watch.
+    watch_tx: Option<std::sync::mpsc::Sender<AppEvent>>,
+    watchers: Vec<notify::RecommendedWatcher>,
 }
 
 /// How often the shown states are resolved again with no file change.
@@ -279,6 +286,32 @@ impl ThreadsPanel {
             pushed: HashMap::new(),
             pushed_at: None,
             notice: None,
+            started: true,
+            watch_tx: None,
+            watchers: Vec::new(),
+        }
+    }
+
+    /// Wait for [`Self::start`] before reading the store, then watch the
+    /// panel's files, sending their changes to `tx`.
+    pub fn deferred(mut self, tx: std::sync::mpsc::Sender<AppEvent>) -> Self {
+        self.started = false;
+        self.watch_tx = Some(tx);
+        self
+    }
+
+    /// Start reading the store, and watching it if [`Self::deferred`] said
+    /// to. A dir that can't be watched leaves the panel unwatched; it still
+    /// resolves again every minute.
+    pub fn start(&mut self) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        self.dirty = true;
+        if let Some(tx) = self.watch_tx.take() {
+            self.watchers =
+                watch(self.store.dir(), self.priorities_path.as_deref(), &tx).unwrap_or_default();
         }
     }
 
@@ -308,7 +341,7 @@ impl ThreadsPanel {
     /// tokens changed at once, and every pane again each
     /// [`tokens::REFRESH`], inside herdr's 24 h TTL. Best effort.
     pub fn sync_tokens(&mut self, herdr: &mut dyn Herdr, now: Time) {
-        if !self.live_known {
+        if !self.started || !self.live_known {
             return;
         }
         let shown: Vec<(&Thread, ClaimedState)> = self
@@ -347,6 +380,9 @@ impl ThreadsPanel {
 
     /// Re-read the store if a watched file changed since the last read.
     pub fn reload_if_dirty(&mut self, now: Time) {
+        if !self.started {
+            return;
+        }
         let old = self.resolved_at.is_some_and(|at| now - at >= RESOLVE_EVERY);
         if self.dirty || old {
             self.dirty = false;
@@ -706,6 +742,45 @@ pub fn handle_event(app: &mut App, ev: &Event) {
     panel.apply(action);
 }
 
+/// Watch the files the threads panel reads: thread files
+/// (`ThreadsChanged`), the facts cache (`FactsChanged`) and the priorities
+/// list (`ThreadsChanged`, as a reload re-reads it). The threads dir is
+/// created if missing; a priorities list whose dir is missing is not
+/// watched. Keep the returned watchers alive.
+pub fn watch(
+    dir: &std::path::Path,
+    priorities: Option<&std::path::Path>,
+    tx: &std::sync::mpsc::Sender<AppEvent>,
+) -> anyhow::Result<Vec<notify::RecommendedWatcher>> {
+    use crate::tui::watch::spawn_dir;
+    let is_facts = |p: &std::path::Path| {
+        p.file_name()
+            .is_some_and(|n| n == crate::thread::facts::FILE)
+    };
+    let mut out = vec![
+        spawn_dir(
+            dir,
+            move |p| p.extension().is_some_and(|e| e == "json") && !is_facts(p),
+            || AppEvent::ThreadsChanged,
+            tx.clone(),
+        )?,
+        spawn_dir(dir, is_facts, || AppEvent::FactsChanged, tx.clone())?,
+    ];
+    if let Some(list) = priorities {
+        if let (Some(parent), Some(name)) = (list.parent().filter(|d| d.is_dir()), list.file_name())
+        {
+            let name = name.to_os_string();
+            out.push(spawn_dir(
+                parent,
+                move |p| p.file_name() == Some(name.as_os_str()),
+                || AppEvent::ThreadsChanged,
+                tx.clone(),
+            )?);
+        }
+    }
+    Ok(out)
+}
+
 /// `feedr threads`: run the sidebar loop with the threads panel in place
 /// of the feed, reloading when a thread file changes.
 pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> anyhow::Result<()> {
@@ -715,20 +790,9 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> anyhow::Result<()> {
     }
     let store = Store::from_env();
     let (tx, rx) = std::sync::mpsc::channel::<AppEvent>();
-    let is_facts = |p: &std::path::Path| {
-        p.file_name()
-            .is_some_and(|n| n == crate::thread::facts::FILE)
-    };
-    let _watcher = crate::tui::watch::spawn_dir(
-        store.dir(),
-        move |p| p.extension().is_some_and(|e| e == "json") && !is_facts(p),
-        || AppEvent::ThreadsChanged,
-        tx.clone(),
-    )
-    .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", store.dir().display()))?;
-    let _facts_watcher =
-        crate::tui::watch::spawn_dir(store.dir(), is_facts, || AppEvent::FactsChanged, tx.clone())
-            .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", store.dir().display()))?;
+    let priorities_path = crate::thread::priorities::configured_path();
+    let _watchers = watch(store.dir(), priorities_path.as_deref(), &tx)
+        .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", store.dir().display()))?;
     crate::tui::socket::spawn_event_thread(crate::tui::socket::socket_path_from_env(), tx);
     let mut app = App::new(
         feed_path,
@@ -736,7 +800,7 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> anyhow::Result<()> {
         Box::new(crate::tui::socket::UnixSocketClient::from_env()),
     );
     let mut panel = ThreadsPanel::new(store);
-    panel.priorities_path = crate::thread::priorities::configured_path();
+    panel.priorities_path = priorities_path;
     app.threads = Some(panel);
     crate::tui::run_app(app, rx, crate::tui::dock::THREADS_TITLE_MARKER)
 }

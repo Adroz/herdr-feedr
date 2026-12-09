@@ -92,17 +92,9 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let _watcher = watch::spawn(&feed_path, tx.clone())
         .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", feed_path.display()))?;
-    // The threads panel can be stacked above the feed (SPEC §10.13). A
-    // threads dir that can't be watched leaves the panel unwatched, never
-    // the feed sidebar down.
+    // The threads panel can be stacked above the feed (SPEC §10.13). It
+    // reads and watches the threads dir only once it is first shown.
     let store = crate::thread::store::Store::from_env();
-    let _threads_watcher = watch::spawn_dir(
-        store.dir(),
-        |p| p.extension().is_some_and(|e| e == "json"),
-        || AppEvent::ThreadsChanged,
-        tx.clone(),
-    )
-    .ok();
     socket::spawn_event_thread(socket::socket_path_from_env(), tx.clone());
     let mut app = App::new(
         feed_path,
@@ -111,7 +103,7 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> Result<()> {
     );
     let config_dir = crate::config::default_config_dir();
     let placement = crate::config::load_threads_config(&config_dir).placement();
-    let mut panel = threads::ThreadsPanel::new(store);
+    let mut panel = threads::ThreadsPanel::new(store).deferred(tx.clone());
     panel.priorities_path = crate::thread::priorities::configured_path();
     app.threads = Some(panel);
     app.stack = Some(stack::Stack::load(
@@ -250,6 +242,21 @@ pub enum Flow {
 /// pushed herdr events and clock-driven work still get serviced).
 const POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// Start the threads panel once it is shown (stacked and shown, or the
+/// threads pane), then reload it if a file changed and push pane tokens.
+fn refresh_threads(app: &mut App) {
+    let shown = app.stack.as_ref().is_none_or(|s| s.shown);
+    let Some(panel) = app.threads.as_mut() else {
+        return;
+    };
+    if shown {
+        panel.start();
+    }
+    let now = app.clock.wall();
+    panel.reload_if_dirty(now);
+    panel.sync_tokens(app.herdr.as_mut(), now);
+}
+
 /// One turn of the sidebar's event loop: apply pushed events (reloading at
 /// most once), run a requested editor, handle at most one terminal event,
 /// then redraw. The real run loop and the headless test driver both call
@@ -276,11 +283,7 @@ where
         }
         app.reload(); // editor's save wins (spec §6, accepted for v1)
     }
-    if let Some(panel) = app.threads.as_mut() {
-        let now = app.clock.wall();
-        panel.reload_if_dirty(now);
-        panel.sync_tokens(app.herdr.as_mut(), now);
-    }
+    refresh_threads(app);
     if let Some(ev) = host.next_event(POLL_TIMEOUT)? {
         let size = terminal.size()?;
         if app.modal_active() {
@@ -293,6 +296,8 @@ where
             );
         }
     }
+    // Again, so a panel `t` just showed is read before it is drawn.
+    refresh_threads(app);
     terminal.draw(|f| draw(f, app))?;
     Ok(if app.should_quit {
         Flow::Exit

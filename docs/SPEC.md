@@ -175,18 +175,18 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **Verbs:**
 
-- `feedr thread start <goal> [--state S] [--waiting-on W] [--progress P] [--next N] [--evidence E]… [--tag T]… [--scratch-dir D]` creates a thread and prints its id. Its first log entry is a report (state `agent-working` unless `--state` says otherwise).
+- `feedr thread start <goal> [--state S] [--waiting-on W] [--progress P] [--next N] [--evidence E]… [--tag T]… [--scratch-dir D] [--priority P]` creates a thread and prints its id. Its first log entry is a report (state `agent-working` unless `--state` says otherwise).
 - `feedr thread report <id> --state S [--waiting-on W] [--progress P] [--next N] [--evidence E]…` appends a report and attaches its evidence. `S` is `waiting-on-me`, `waiting-on-others` (needs `--waiting-on`), `agent-working` or `ready-to-close`. Parked and done have their own verbs.
 - `feedr thread report --batch` reads a JSON list on stdin, one entry per thread: `{"id", "state", "waiting_on"?, "progress"?, "next"?, "evidence"?: [..]}`. Unknown keys are refused. Every entry is checked and every thread loaded before any is written, so a bad entry fails the whole call. The session is attached to every thread in the list. It prints each id.
 - `feedr thread note <id> <text>` appends a one-line note.
-- `feedr thread set <id> goal|tags|scratch-dir <value>…` sets a field. `tags` takes any number of values (none clears them). `priority` is §10.11.
+- `feedr thread set <id> goal|tags|scratch-dir <value>…` sets a field. `tags` takes any number of values (none clears them). `priority` takes one slug (none clears it; §10.11).
 - `feedr thread park <id> --reason <why>` appends a `parked` report with the reason.
 - `feedr thread show <id> [--json]` prints the thread and its whole log.
-- `feedr thread list [--json] [--state S]… [--tag T]…` prints threads, newest activity first: by default every live thread except done ones; `--state` picks states, and each `--tag` must match.
+- `feedr thread list [--json] [--state S]… [--tag T]… [--priority P]` prints threads, newest activity first: by default every live thread except done ones; `--state` picks states, each `--tag` must match, and `--priority` keeps threads linked to that slug.
 
 **JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
 
-The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `pull`, `goto`, `watch`) and the `list --priority`, `--done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
+The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `pull`, `goto`, `watch`) and the `list --done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
 
 ### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
 
@@ -265,7 +265,11 @@ _Not built yet._
 
 ### 10.11 Priority link ([#74](https://github.com/Adroz/herdr-feedr/issues/74))
 
-_Not built yet._
+**The list.** `[threads] priorities_path` in `config.toml` names the human's priorities list, a markdown checklist. An item names its **slug** with a `{slug}` token right after its checkbox: `- [ ] {ship-v2} Ship v2 of the importer` (marker `-`, `*`, `+` or `1.`; box `[ ]`, `[x]` or `[X]`). The rest of the line is the priority's text. Other lines, and braces anywhere else, give no slug. When two items share a slug, the first wins. feedr only reads the list; nothing writes it.
+
+**Linking.** `feedr thread start … --priority <slug>` and `feedr thread set <id> priority <slug>` link a thread to one priority; `set <id> priority` with no slug clears it. The slug must be in the list when it is set: with no `priorities_path`, or a slug the list doesn't have, the command fails and names the list's slugs, so a thread never names a priority that isn't there. Priority is its own field, apart from tags: a batch tag never counts as a priority. `list --priority <slug>` keeps threads linked to that slug, whether or not the list still has it.
+
+**Showing.** The recall card (§10.2) shows a Priority field after Goal: `<slug> — <text>`, just `<slug>` for an item with no text, or `<slug> — unknown priority` when the list no longer has the slug or doesn't read. That is never an error. `feedr thread show` prints the same as a `priority:` line. The pane re-reads the list each time it reloads the store. The groups stay by state: a priority never moves a thread.
 
 ### 10.12 Archive and report queries ([#75](https://github.com/Adroz/herdr-feedr/issues/75))
 
@@ -273,4 +277,10 @@ _Not built yet._
 
 ### 10.13 Stacked placement ([#76](https://github.com/Adroz/herdr-feedr/issues/76))
 
-_Not built yet._
+**Placement.** The threads panel goes in its own pane (`feedr threads`, §10.2) or stacked above the feed in the feed sidebar pane (§3). `[threads] placement` in `config.toml` picks which the feed sidebar starts with: `"pane"` (the default: the feed alone) or `"stacked"`. Any other value is warned about and read as `"pane"`. In the feed sidebar, `t` switches between the stack and the feed alone at runtime, for that run only; the config key is read again at the next start. `feedr threads` ignores `t`. Stacking never calls herdr: it is drawn inside the one pane.
+
+**Stack.** Top to bottom: the threads panel (§10.2, unchanged), a one-row divider, then the whole feed sidebar (Today, list, Done row, toolbar, status row). The feed's modals still cover the whole pane. The collapsed rail (§3) shows the rail alone; expanding brings the stack back.
+
+**Focus.** One panel has the keys: the feed when the sidebar starts or `t` shows the stack. `Shift+Tab` moves the keys to the other panel, and a left click on a panel focuses it. The divider names the focused panel: `── ▲ threads ──` or `── ▼ feed ──`. Keys go to the focused panel's own map, so `a` creates a feed item when the feed has the keys and is attach (§10.6) when the threads do. `q` quits from either. Mouse events go to the panel under the pointer; a click in the threads panel only focuses it.
+
+**Divider.** Press on the divider and drag to move it; it moves with the pointer and stays where it is released. Each panel keeps at least 3 rows (threads) and 5 rows (feed) while the pane has room. The position is kept as the threads panel's share of the pane's height, so it survives a resize, `t` hiding the stack, and a restart: it is written on release to `sidebar-state.json` in feedr's config dir (`{"divider": 0.35}`). A missing or unreadable file starts the divider at half the height.

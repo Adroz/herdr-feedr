@@ -282,8 +282,14 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
         }
     }
     let claim = s.claim.as_ref();
+    let priority = s
+        .thread
+        .priority
+        .as_deref()
+        .map(|p| panel.priorities.describe(p));
     let fields = [
         ("Goal", Some(s.thread.goal.as_str())),
+        ("Priority", priority.as_deref()),
         ("Progress", claim.and_then(|c| c.progress.as_deref())),
         ("Next", claim.and_then(|c| c.next.as_deref())),
         (

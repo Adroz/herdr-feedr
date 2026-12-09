@@ -194,6 +194,19 @@ the defaults:
 outward_actions = ["git push", "gh pr create", "gh pr comment", "gh pr review", "deploy-tool run"]
 ```
 
+### Priorities
+
+To link threads to your priorities, point feedr at your priorities list, a markdown checklist
+whose items start with a `{slug}`, such as `- [ ] {ship-v2} Ship v2 of the importer`:
+
+```toml
+[threads]
+priorities_path = "/path/to/priorities.md"
+```
+
+Then `feedr thread start <goal> --priority ship-v2` or `feedr thread set <id> priority ship-v2`
+links a thread, and its recall card shows the priority's text. feedr never writes the list.
+
 ## Copying text
 
 In the edit modal and the read-only Done archive and file views, dragging over text copies it on release; a double-click copies the word under the pointer and a triple-click the whole line. Ctrl+C copies the current selection again. For anything else on screen, including the sidebar list, use herdr copy mode: `prefix+[`, then `v` to select and `y` to copy.

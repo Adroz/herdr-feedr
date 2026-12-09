@@ -206,7 +206,7 @@ fn live_sessions(
     env: &dyn identity::Env,
     herdr: &mut dyn crate::tui::socket::Herdr,
 ) -> HashSet<String> {
-    if env.get("HERDR_ENV").is_none() {
+    if env.get(identity::HERDR_ENV).is_none() {
         return HashSet::new();
     }
     herdr

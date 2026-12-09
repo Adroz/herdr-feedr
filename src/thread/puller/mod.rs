@@ -325,10 +325,6 @@ fn archive_old_or_warn(store: &Store, now: Time) {
     }
 }
 
-/// `feedr thread puller`: pull every source on its schedule (GitHub every
-/// 2 minutes, CI every 5), for ever
-/// (or once with `once`, failing if the pull fails). Only one runs at a time: a second exits at once,
-/// quietly, so the startup hook can start one on every herdr start.
 /// Set by herdr in the processes it starts, the startup hook's puller among
 /// them: the herdr that started the puller listens there.
 const HERDR_SOCKET_ENV: &str = "HERDR_SOCKET_PATH";
@@ -339,6 +335,10 @@ fn herdr_gone(socket: &std::path::Path) -> bool {
     std::os::unix::net::UnixStream::connect(socket).is_err()
 }
 
+/// `feedr thread puller`: pull every source on its schedule (GitHub every
+/// 2 minutes, CI every 5), for ever (or once with `once`, failing if the
+/// pull fails). Only one runs at a time: a second exits at once, quietly,
+/// so the startup hook can start one on every herdr start.
 pub fn run(store: &Store, once: bool) -> Result<()> {
     std::fs::create_dir_all(store.dir())?;
     let _only = match lock::acquire(&store.dir().join("puller"), Duration::ZERO) {

@@ -1,9 +1,10 @@
 //! Drawing the threads pane (SPEC §10.2): the grouped list, or one thread's
 //! recall card in its place.
 
-use super::{hints, Group, Row, Shown, ThreadsPanel};
+use super::{hints, Group, Row, Shown, ThreadsPanel, UNCLAIMED_HINT};
 use crate::thread::facts::Mark;
 use crate::thread::gate;
+use crate::thread::matching::Unclaimed;
 use crate::thread::resolve::Reason;
 use crate::thread::{ClaimedState, Evidence, GateOutcome, Time};
 use crate::tui::app::App;
@@ -199,6 +200,14 @@ pub fn draw(f: &mut Frame, area: Rect, app: &mut App) {
     let Some(panel) = app.threads.as_mut() else {
         return;
     };
+    if panel.picker.is_some() {
+        let lines = picker_lines(panel, area.width as usize);
+        let sel = panel.picker.as_ref().map_or(0, |p| p.sel);
+        // Keep the chosen thread on screen (the header takes two lines).
+        let scroll = (sel + 3).saturating_sub(area.height as usize);
+        f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), area);
+        return;
+    }
     let lines = if panel.card.is_some() {
         card_lines(panel, area.width as usize, now)
     } else {
@@ -305,6 +314,12 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
                     Span::styled(format!("{why}{}{when}", " ".repeat(gap)), st),
                 ]));
             }
+            Row::Evidence(i) => {
+                evidence_lines(&mut lines, &panel.unclaimed[i], selected, w, now);
+                if i + 1 == panel.unclaimed.len() {
+                    lines.push(Line::styled(ellipsize(UNCLAIMED_HINT, w), dim()));
+                }
+            }
         }
     }
     if panel.skipped > 0 {
@@ -318,6 +333,81 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
         lines.push(Line::styled(ellipsize(&text, w), stale_style()));
     }
     (lines, sel_line)
+}
+
+/// One unclaimed piece of evidence: a striped title, then the striped
+/// evidence name (marked when it came back after a dismissal) and the age
+/// of its last activity.
+fn evidence_lines(
+    lines: &mut Vec<Line<'static>>,
+    u: &Unclaimed,
+    selected: bool,
+    w: usize,
+    now: Time,
+) {
+    let stripe = Span::styled("▌", Style::new().fg(colour(Group::Unclaimed)));
+    let name = match &u.evidence {
+        Evidence::Pr { repo, number } => format!("{repo}#{number}"),
+        other => other.to_string(),
+    };
+    let title = u.entry.title.clone().unwrap_or_else(|| name.clone());
+    let title_style = if selected {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        theme::normal_text()
+    };
+    lines.push(Line::from(vec![
+        stripe.clone(),
+        Span::styled(ellipsize(&title, w.saturating_sub(1)), title_style),
+    ]));
+    let what = if u.resurfaced {
+        format!("new activity · {name}")
+    } else {
+        name
+    };
+    let when = age(now, u.entry.updated_at.unwrap_or(u.entry.fetched_at));
+    let room = w.saturating_sub(1);
+    let what = ellipsize(&what, room.saturating_sub(when.width() + 1));
+    let gap = room.saturating_sub(what.width() + when.width());
+    lines.push(Line::from(vec![
+        stripe,
+        Span::styled(format!("{what}{}{when}", " ".repeat(gap)), dim()),
+    ]));
+}
+
+/// `a`'s thread picker: the evidence, then the open threads to attach it
+/// to, one line each with its group's stripe.
+fn picker_lines(panel: &ThreadsPanel, w: usize) -> Vec<Line<'static>> {
+    let Some(p) = &panel.picker else {
+        return Vec::new();
+    };
+    let mut l = Vec::new();
+    for x in wrap(&format!("Attach {} to:", p.evidence), w) {
+        l.push(Line::styled(
+            x,
+            theme::normal_text().add_modifier(Modifier::BOLD),
+        ));
+    }
+    l.push(Line::raw(""));
+    for (i, id) in p.choices.iter().enumerate() {
+        let Some(s) = panel.shown_by_id(id) else {
+            continue;
+        };
+        let st = if i == p.sel {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            theme::normal_text()
+        };
+        l.push(Line::from(vec![
+            Span::styled("▌", Style::new().fg(colour(s.group))),
+            Span::styled(ellipsize(&s.thread.goal, w.saturating_sub(1)), st),
+        ]));
+    }
+    l.push(Line::raw(""));
+    for x in wrap("Enter attach · Esc cancel", w) {
+        l.push(Line::styled(x, dim()));
+    }
+    l
 }
 
 /// The recall card for the panel's open thread; empty when it has none.

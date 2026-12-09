@@ -4,6 +4,7 @@
 
 use super::facts::{self, FactsCache};
 use super::live::Live;
+use super::matching::{self, IgnoreList, Owners};
 use super::priorities::{self, Priorities};
 use super::resolve::{self, Context};
 use super::store::Store;
@@ -104,16 +105,19 @@ pub enum ThreadCmd {
         /// Include archived threads
         #[arg(long, hide = true)]
         archived: bool,
+        /// List the evidence no thread owns instead (SPEC §10.6)
+        #[arg(long, conflicts_with_all = ["state", "tag", "priority", "done_since", "archived"])]
+        unclaimed: bool,
     },
-    /// Attach evidence to a thread
-    #[command(hide = true)]
+    /// Attach evidence to a thread; evidence another thread owns is refused
     Attach {
         id: String,
+        /// pr:owner/repo#N, ticket:ID, deploy:PIPELINE/BUILD, session:KIND:ID
+        /// or a PR URL
         #[arg(required = true)]
         evidence: Vec<String>,
     },
-    /// Dismiss unclaimed evidence
-    #[command(hide = true)]
+    /// Dismiss unclaimed evidence until something new happens on it
     Dismiss { evidence: String },
     /// Record one done-gate check
     Gate {
@@ -254,6 +258,10 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             let now = clock::now()?;
             let lock = store.lock()?;
             let id = store.new_id(&lock, &goal)?;
+            let owners = owners(&store)?;
+            for ev in &report.evidence {
+                owners.check(ev, &id)?;
+            }
             let mut t = Thread::new(id.clone(), goal, now);
             t.tags = tags;
             t.priority = priority;
@@ -285,9 +293,14 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             // Load and check every thread before writing any, so a bad
             // entry fails the whole call rather than half of it.
             let mut threads = Vec::new();
+            let mut owners = owners(&store)?;
             for r in &reports {
                 let t = store.load(&r.id)?;
                 t.ensure_open()?;
+                for ev in &r.evidence {
+                    owners.check(ev, &t.id)?;
+                    owners.claim(ev, &t.id);
+                }
                 threads.push(t);
             }
             for (mut t, r) in threads.into_iter().zip(reports) {
@@ -369,7 +382,11 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             priority,
             done_since,
             archived,
+            unclaimed,
         } => {
+            if unclaimed {
+                return list_unclaimed(&store, json);
+            }
             if done_since.is_some() || archived {
                 return not_built("list --done-since/--archived", "10.12");
             }
@@ -406,8 +423,43 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 }
             }
         }
-        ThreadCmd::Attach { .. } | ThreadCmd::Dismiss { .. } => {
-            return not_built("attach/dismiss", "10.6")
+        ThreadCmd::Attach { id, evidence } => {
+            let evs = evidence
+                .iter()
+                .map(|e| e.parse())
+                .collect::<Result<Vec<Evidence>>>()?;
+            let author = author(None, false)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            let mut t = store.load(&id)?;
+            let mut owners = owners(&store)?;
+            for ev in &evs {
+                owners.check(ev, &t.id)?;
+                owners.claim(ev, &t.id);
+            }
+            for ev in evs {
+                if !t.evidence.iter().any(|a| a.evidence == ev) {
+                    t.attach(ev.clone(), now, &author);
+                    t.push(now, &author, Entry::Attach { evidence: ev });
+                }
+            }
+            store.save(&lock, &t)?;
+        }
+        ThreadCmd::Dismiss { evidence } => {
+            let ev: Evidence = evidence.parse()?;
+            if !matching::ownable(&ev) {
+                bail!("{ev} is a session; only a PR, ticket or deploy can be dismissed");
+            }
+            let author = author(None, false)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            if let Some((owner, _)) = owners(&store)?.owner(&ev) {
+                bail!("{ev} belongs to thread {owner}; only unclaimed evidence can be dismissed");
+            }
+            let facts = load_facts(&store);
+            let mut list = IgnoreList::load(store.dir())?;
+            list.dismiss(&ev, facts.get(&ev), now, &author);
+            list.save(&lock, store.dir())?;
         }
         ThreadCmd::Gate {
             id,
@@ -471,6 +523,42 @@ fn load_facts(store: &Store) -> FactsCache {
         eprintln!("feedr: warning: {e:#}");
         FactsCache::default()
     })
+}
+
+/// Who owns what, across live and archived threads and the facts cache.
+fn owners(store: &Store) -> Result<Owners> {
+    Ok(Owners::of(&store.list_all()?, &load_facts(store)))
+}
+
+/// `list --unclaimed`: the evidence no thread owns and no dismissal hides.
+fn list_unclaimed(store: &Store, json: bool) -> Result<()> {
+    let facts = load_facts(store);
+    let owners = Owners::of(&store.list_all()?, &facts);
+    let ignored = IgnoreList::load(store.dir())?;
+    let rows = matching::unclaimed(&owners, &facts, &ignored);
+    if json {
+        let all: Vec<Value> = rows
+            .iter()
+            .map(|u| {
+                json!({
+                    "ref": u.evidence,
+                    "title": u.entry.title,
+                    "url": u.entry.url,
+                    "source": u.entry.source,
+                    "updated_at": u.entry.updated_at,
+                    "resurfaced": u.resurfaced,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&all)?);
+    } else {
+        for u in &rows {
+            let title = u.entry.title.as_deref().unwrap_or("");
+            let new = if u.resurfaced { "  (new activity)" } else { "" };
+            println!("{}  {title}{new}", u.evidence);
+        }
+    }
+    Ok(())
 }
 
 /// What the resolver needs, with herdr's agents when herdr answers.

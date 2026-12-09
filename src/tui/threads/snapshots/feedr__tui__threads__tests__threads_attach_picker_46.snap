@@ -1,0 +1,11 @@
+---
+source: src/tui/threads/tests.rs
+assertion_line: 756
+expression: "d.screen().join(\"\\n\")"
+---
+Attach pr:acme/gadgets#31 to:
+
+▌Rename config keys
+▌Bump the parser dependency
+
+Enter attach · Esc cancel

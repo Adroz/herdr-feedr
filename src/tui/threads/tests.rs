@@ -855,3 +855,191 @@ fn a_card_only_thread_without_a_ticket_token_reads_unverified_by_its_card() {
         ["· ticket:1200 unverified: no token in the key…".to_string()]
     );
 }
+
+// --- Unclaimed evidence (SPEC §10.6) ----------------------------------------
+
+use crate::thread::matching::IgnoreList;
+
+/// Facts for "Bump the parser" (#18, owned) and two PRs no thread owns:
+/// #30 with `requested` reviewers, and #31 on the branch "rename-keys".
+fn with_unclaimed(requested: &[&str]) -> FactsCache {
+    let mut c = facts(
+        &[
+            ("pr:acme/widgets#18", vec![open_pr(false)]),
+            (
+                "pr:acme/widgets#30",
+                vec![
+                    open_pr(false),
+                    Fact::Review {
+                        decision: None,
+                        requested: requested.iter().map(|s| s.to_string()).collect(),
+                    },
+                ],
+            ),
+            (
+                "pr:acme/gadgets#31",
+                vec![
+                    open_pr(true),
+                    Fact::Branch {
+                        name: "rename-keys".into(),
+                    },
+                ],
+            ),
+        ],
+        2,
+    );
+    for (k, title, mins) in [
+        ("pr:acme/widgets#30", "Quick typo fix", 20),
+        ("pr:acme/gadgets#31", "Rename gadget keys", 3 * 60),
+    ] {
+        let e = c.entries.get_mut(k).unwrap();
+        e.title = Some(title.into());
+        e.updated_at = Some(ago(mins));
+    }
+    c
+}
+
+/// The driver's list with the facts above, the Unclaimed group opened.
+fn unclaimed_open(w: u16, h: u16) -> Driver {
+    let mut d = Driver::threads(&[bump_with_pr()], w, h);
+    d.write_facts(&with_unclaimed(&["@octo-reviewer"]));
+    d.push(AppEvent::FactsChanged);
+    // Header "Waiting on others", its thread, then the Unclaimed header.
+    down(&mut d, 2);
+    enter(&mut d);
+    d
+}
+
+#[test]
+fn evidence_no_thread_owns_shows_in_the_unclaimed_group() {
+    let mut d = Driver::threads(&[bump_with_pr()], 46, 24);
+    d.write_facts(&with_unclaimed(&["@octo-reviewer"]));
+    d.push(AppEvent::FactsChanged);
+    assert!(
+        d.screen().contains(&"▸ Unclaimed evidence 2".to_string()),
+        "{:#?}",
+        d.screen()
+    );
+    for w in [20, 46] {
+        let d = unclaimed_open(w, 24);
+        insta::assert_snapshot!(format!("threads_unclaimed_{w}"), d.screen().join("\n"));
+    }
+    let d = unclaimed_open(46, 24);
+    let screen = d.screen();
+    let at = screen
+        .iter()
+        .position(|l| l == "▾ Unclaimed evidence 2")
+        .unwrap();
+    assert_eq!(
+        screen[at + 1..at + 6],
+        [
+            "▌Quick typo fix",
+            "▌acme/widgets#30                           20m",
+            "▌Rename gadget keys",
+            "▌acme/gadgets#31                            3h",
+            "a attach · d dismiss",
+        ]
+    );
+    assert_eq!(d.cell_fg(0, at as u16 + 1), crate::tui::theme::MAUVE);
+}
+
+#[test]
+fn a_branch_a_thread_names_takes_the_pr_out_of_unclaimed() {
+    let mut t = bump_with_pr();
+    t.tags = vec!["branch:rename-keys".into()];
+    let mut d = Driver::threads(&[t], 46, 24);
+    d.write_facts(&with_unclaimed(&[]));
+    d.push(AppEvent::FactsChanged);
+    assert!(d.screen().contains(&"▸ Unclaimed evidence 1".to_string()));
+}
+
+#[test]
+fn d_dismisses_the_evidence_under_the_cursor() {
+    let mut d = unclaimed_open(46, 24);
+    down(&mut d, 1);
+    d.key(KeyCode::Char('d'), KeyModifiers::NONE);
+    assert_eq!(d.thread_runs(), ["feedr thread dismiss pr:acme/widgets#30"]);
+}
+
+#[test]
+fn a_attaches_the_evidence_to_a_thread_picked_from_a_list() {
+    let mut d = unclaimed_open(46, 24);
+    let rename = thread(
+        "rename-config-keys",
+        "Rename config keys",
+        ClaimedState::WaitingOnMe,
+        30,
+    );
+    d.write_thread(&rename);
+    d.push(AppEvent::ThreadsChanged);
+    down(&mut d, 2); // the second unclaimed PR, #31
+    d.key(KeyCode::Char('a'), KeyModifiers::NONE);
+    insta::assert_snapshot!("threads_attach_picker_46", d.screen().join("\n"));
+
+    // Esc closes the picker and runs nothing.
+    d.key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(d.thread_runs().is_empty());
+    assert!(d.screen().contains(&"▾ Unclaimed evidence 2".to_string()));
+
+    d.key(KeyCode::Char('a'), KeyModifiers::NONE);
+    down(&mut d, 1);
+    enter(&mut d);
+    assert_eq!(
+        d.thread_runs(),
+        ["feedr thread attach bump-parser pr:acme/gadgets#31"]
+    );
+    assert!(
+        d.screen().contains(&"▾ Unclaimed evidence 2".to_string()),
+        "back on the list"
+    );
+}
+
+#[test]
+fn a_and_d_do_nothing_on_a_thread_or_its_card() {
+    let mut d = unclaimed_open(46, 24);
+    d.key(KeyCode::Up, KeyModifiers::NONE);
+    d.key(KeyCode::Up, KeyModifiers::NONE);
+    let list = d.screen();
+    for c in ['a', 'd'] {
+        d.key(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(d.screen(), list, "{c} on a thread");
+    }
+    enter(&mut d);
+    let card = d.screen();
+    for c in ['a', 'd'] {
+        d.key(KeyCode::Char(c), KeyModifiers::NONE);
+        assert_eq!(d.screen(), card, "{c} on the card");
+    }
+    assert!(d.thread_runs().is_empty(), "{:?}", d.thread_runs());
+}
+
+#[test]
+fn dismissed_evidence_comes_back_marked_when_something_new_happens() {
+    let mut d = unclaimed_open(46, 24);
+    let dir = d.threads_dir();
+    let store = crate::thread::store::Store::new(dir.clone());
+    let facts = with_unclaimed(&["@octo-reviewer"]);
+    let ev: Evidence = "pr:acme/widgets#30".parse().unwrap();
+    let mut list = IgnoreList::default();
+    list.dismiss(&ev, facts.get(&ev), ago(1), &Author::Me);
+    list.save(&store.lock().unwrap(), &dir).unwrap();
+    d.push(AppEvent::ThreadsChanged);
+    assert!(
+        d.screen().contains(&"▾ Unclaimed evidence 1".to_string()),
+        "{:#?}",
+        d.screen()
+    );
+
+    // A new review request brings it back.
+    d.write_facts(&with_unclaimed(&["@octo-reviewer", "@octo-lead"]));
+    d.push(AppEvent::FactsChanged);
+    let screen = d.screen();
+    let at = screen
+        .iter()
+        .position(|l| l == "▾ Unclaimed evidence 2")
+        .unwrap();
+    assert_eq!(
+        screen[at + 2],
+        "▌new activity · acme/widgets#30            20m"
+    );
+}

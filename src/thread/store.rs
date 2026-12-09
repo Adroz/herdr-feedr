@@ -112,6 +112,32 @@ impl Store {
         Ok((out, skipped))
     }
 
+    /// Every archived thread that reads, and the id and error of each that
+    /// doesn't. Archived threads still own their evidence (SPEC §10.6).
+    pub fn load_archived(&self) -> Result<(Vec<Thread>, Vec<Skipped>)> {
+        let mut out = Vec::new();
+        let mut skipped = Vec::new();
+        for id in ids_in(&self.archive_dir())? {
+            match self.load(&id) {
+                Ok(t) => out.push(t),
+                Err(e) => skipped.push((id, e)),
+            }
+        }
+        Ok((out, skipped))
+    }
+
+    /// Every thread, live then archived; a file that doesn't read is
+    /// warned about and skipped.
+    pub fn list_all(&self) -> Result<Vec<Thread>> {
+        let mut out = self.list_live()?;
+        let (archived, skipped) = self.load_archived()?;
+        for (id, e) in skipped {
+            eprintln!("feedr: warning: skipping archived thread {id}: {e:#}");
+        }
+        out.extend(archived);
+        Ok(out)
+    }
+
     /// A new id for `goal`: its [`slug`], with `-2`, `-3`, … added when a
     /// live or archived thread already has it. The caller holds the lock.
     pub fn new_id(&self, _lock: &FeedLock, goal: &str) -> Result<String> {

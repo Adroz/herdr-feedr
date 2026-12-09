@@ -115,6 +115,16 @@ pub enum Fact {
     /// The newest comment on a card that is for me: by someone else, after
     /// my newest story on the card.
     CommentForMe { by: String, at: Time },
+    /// The PR's head branch: a thread that names the branch owns the PR
+    /// (SPEC §10.6).
+    Branch { name: String },
+    /// The newest comment that mentions me: new activity on dismissed
+    /// evidence (SPEC §10.6).
+    Mention { at: Time },
+    /// This evidence goes with `evidence`, by a deterministic join a
+    /// source knows (`via`: item name, build metadata, liveness lease).
+    /// The owner of one owns the other (SPEC §10.6).
+    Join { evidence: Evidence, via: String },
     #[serde(other)]
     Unknown,
 }
@@ -324,7 +334,11 @@ pub fn lines(t: &Thread, cache: &FactsCache) -> Vec<(Mark, String)> {
                     (mark, format!("{name} in {section}"))
                 }
                 Fact::CommentForMe { by, .. } => (Mark::Bad, format!("{name} comment from {by}")),
-                Fact::Head { .. } | Fact::Unknown => continue,
+                Fact::Head { .. }
+                | Fact::Branch { .. }
+                | Fact::Mention { .. }
+                | Fact::Join { .. }
+                | Fact::Unknown => continue,
             };
             out.push(line);
         }

@@ -72,7 +72,7 @@ pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
     let terms = github::search_terms(cfg.search.as_deref());
     let found = gh_graphql(&github::search_query(), &[Var::Str("q".into(), terms)])
         .and_then(|resp| github::search_facts(&resp, now, &cfg.labels))
-        .and_then(|found| with_created_prs(store, found, now, &cfg));
+        .and_then(|found| with_held_prs(store, found, now, &cfg));
     match found {
         Ok(entries) => {
             let n = entries.len();
@@ -89,20 +89,32 @@ pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
     }
 }
 
-/// Add the PRs a bot opened for me (SPEC §10.7) that the search, which
-/// finds only PRs I authored, missed: one lookup by number.
-fn with_created_prs(
+/// Add the PRs the search, which finds only my open PRs, missed: those a
+/// bot opened for me (SPEC §10.7), and every PR a live thread holds,
+/// attached or owned by branch or join, whoever wrote it and whether open,
+/// merged or closed. One lookup by number.
+fn with_held_prs(
     store: &Store,
     mut found: Vec<(Evidence, FactEntry)>,
     now: Time,
     cfg: &ThreadGithubConfig,
 ) -> Result<Vec<(Evidence, FactEntry)>> {
-    let links = FactsCache::load(store.dir())?.created_prs;
-    let missed: Vec<Evidence> = links
+    let cache = FactsCache::load(store.dir())?;
+    let mut live = store.list_live()?;
+    super::matching::fill_joined(&mut live, &store.list_all()?, &cache);
+    let held = live
+        .iter()
+        .flat_map(|t| super::facts::checkable(t).cloned().collect::<Vec<_>>());
+    let mut missed: Vec<Evidence> = cache
+        .created_prs
         .keys()
         .filter_map(|k| k.parse::<Evidence>().ok())
+        .chain(held)
+        .filter(|ev| matches!(ev, Evidence::Pr { .. }))
         .filter(|ev| !found.iter().any(|(e, _)| e == ev))
         .collect();
+    missed.sort_by_key(|e| e.to_string());
+    missed.dedup();
     let prs: Vec<(&str, u64)> = missed
         .iter()
         .filter_map(|ev| match ev {

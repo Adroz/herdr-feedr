@@ -273,31 +273,86 @@ fn outward_after_last_report(transcript: &str, patterns: &[String]) -> Vec<Strin
 
 /// Does shell command `cmd` run `pattern`? A pattern is words: it matches
 /// when one simple command in `cmd` (split at `&&`, `||`, `;`, `|` and new
-/// lines) starts with the pattern's first word, by file name, and holds the
-/// rest as whole words in order. So `git push` matches `cd x && git -C x
-/// push`, but not `git commit -m "push later"`. Leading `VAR=value`
-/// assignments are skipped.
+/// lines outside quotes) starts with the pattern's first word, by file
+/// name, and holds the rest as whole words in order. Quoted text is one
+/// word. So `git push` matches `cd x && git -C x push`, but not
+/// `git commit -m "a push; git push"`. Leading `VAR=value` assignments are
+/// skipped.
 fn matches(cmd: &str, pattern: &str) -> bool {
     let want: Vec<&str> = pattern.split_whitespace().collect();
     let Some((first, rest)) = want.split_first() else {
         return false;
     };
-    cmd.split(['\n', ';', '|', '&'])
-        .map(|seg| {
-            seg.split_whitespace()
-                .skip_while(|w| is_assignment(w))
-                .collect::<Vec<_>>()
-        })
-        .any(|words| {
-            let Some((prog, args)) = words.split_first() else {
-                return false;
-            };
-            if prog.rsplit('/').next() != Some(*first) {
-                return false;
+    simple_commands(cmd).into_iter().any(|words| {
+        let words: Vec<&str> = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|w| is_assignment(w))
+            .collect();
+        let Some((prog, args)) = words.split_first() else {
+            return false;
+        };
+        if prog.rsplit('/').next() != Some(*first) {
+            return false;
+        }
+        let mut args = args.iter();
+        rest.iter().all(|w| args.any(|a| a == w))
+    })
+}
+
+/// Split `cmd` into simple commands, each a list of words, as a shell
+/// would at its simplest: quotes (`'…'`, `"…"`) and `\` keep separators and
+/// spaces in a word and are removed; `\n`, `;`, `|` and `&` outside quotes
+/// end a command. Not a full shell parser: enough to tell a command from
+/// its arguments.
+fn simple_commands(cmd: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = cmd.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                word.extend(chars.by_ref().take_while(|&c| c != '\''));
             }
-            let mut args = args.iter();
-            rest.iter().all(|w| args.any(|a| a == w))
-        })
+            '"' => {
+                in_word = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => word.extend(chars.next()),
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                word.extend(chars.next());
+            }
+            c if c.is_whitespace() || matches!(c, ';' | '|' | '&') => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+                if c != ' ' && c != '\t' && !words.is_empty() {
+                    out.push(std::mem::take(&mut words));
+                }
+            }
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    if !words.is_empty() {
+        out.push(words);
+    }
+    out
 }
 
 /// A command as the block reason lists it: its first line, cut to
@@ -347,5 +402,16 @@ mod tests {
         assert!(!matches("gh pr view 12", "gh pr comment"));
         assert!(!matches("git log | grep push", "git push"));
         assert!(!matches("git push", ""));
+    }
+
+    #[test]
+    fn words_inside_quotes_are_one_argument_and_never_a_command() {
+        assert!(!matches("git commit -m \"a push b\"", "git push"));
+        assert!(!matches("git commit -m 'a push b'", "git push"));
+        assert!(!matches("git commit -m \"wip; git push\"", "git push"));
+        assert!(!matches("echo 'x && git push'", "git push"));
+        assert!(matches("git commit -m 'a; b' && git push", "git push"));
+        assert!(matches("\"git\" push", "git push"));
+        assert!(matches("git push origin \"my branch\"", "git push"));
     }
 }

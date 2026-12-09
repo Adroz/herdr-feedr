@@ -468,13 +468,11 @@ fn concurrent_writers_lose_no_entries() {
 #[test]
 fn verbs_not_built_yet_say_so() {
     let home = tempfile::tempdir().unwrap();
-    for args in [vec!["watch"], vec!["list", "--archived"]] {
-        thread(home.path())
-            .args(&args)
-            .assert()
-            .failure()
-            .stderr(contains("not built yet"));
-    }
+    thread(home.path())
+        .arg("watch")
+        .assert()
+        .failure()
+        .stderr(contains("not built yet"));
 }
 
 #[test]

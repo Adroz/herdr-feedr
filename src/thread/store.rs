@@ -6,7 +6,7 @@
 //! report writes many files, and an id must be unique across the live and
 //! archive dirs. Readers don't lock. Nothing but the CLI writes these files.
 
-use super::Thread;
+use super::{Thread, Time};
 use crate::config;
 use crate::feed::lock::{self, FeedLock};
 use crate::feed::write::write_atomic;
@@ -56,6 +56,10 @@ impl Store {
         self.dir.join(format!("{id}.json"))
     }
 
+    fn archive_path(&self, id: &str) -> PathBuf {
+        self.archive_dir().join(format!("{id}.json"))
+    }
+
     /// Take the store-wide write lock.
     pub fn lock(&self) -> Result<FeedLock> {
         Ok(lock::acquire(
@@ -69,7 +73,7 @@ impl Store {
         if !is_id(id) {
             bail!("no thread {id}");
         }
-        for path in [self.path(id), self.archive_dir().join(format!("{id}.json"))] {
+        for path in [self.path(id), self.archive_path(id)] {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     return serde_json::from_str(&text)
@@ -82,8 +86,21 @@ impl Store {
         bail!("no thread {id}")
     }
 
-    /// Write `thread` to the live dir. The caller holds [`Self::lock`].
+    /// Whether thread `id` sits in the archive.
+    pub fn is_archived(&self, id: &str) -> bool {
+        is_id(id) && self.archive_path(id).exists()
+    }
+
+    /// Write `thread` to the live dir. The caller holds [`Self::lock`]. An
+    /// archived thread is refused: writing it would put a second copy in
+    /// the live dir.
     pub fn save(&self, _lock: &FeedLock, thread: &Thread) -> Result<()> {
+        if self.is_archived(&thread.id) {
+            bail!(
+                "thread {} is archived; archived threads don't change",
+                thread.id
+            );
+        }
         let text = serde_json::to_string_pretty(thread)? + "\n";
         write_atomic(&self.path(&thread.id), &text)
     }
@@ -153,6 +170,28 @@ impl Store {
             .expect("an unbounded range always has a free id"))
     }
 
+    /// Move every live done or parked thread whose final report is `before`
+    /// it into the archive, and return their ids. The caller holds the lock.
+    pub fn archive_finished(
+        &self,
+        _lock: &FeedLock,
+        before: impl Fn(Time) -> bool,
+    ) -> Result<Vec<String>> {
+        let mut moved = Vec::new();
+        for t in self.list_live()? {
+            let Some(at) = finished_at(&t) else { continue };
+            if !before(at) {
+                continue;
+            }
+            let to = self.archive_path(&t.id);
+            std::fs::create_dir_all(self.archive_dir())?;
+            std::fs::rename(self.path(&t.id), &to)
+                .with_context(|| format!("cannot move thread {} to {}", t.id, to.display()))?;
+            moved.push(t.id);
+        }
+        Ok(moved)
+    }
+
     /// Live threads that hold `session` as evidence.
     #[allow(dead_code)] // for the hooks and liveness (SPEC §10.4-5)
     pub fn threads_for_session(&self, session: &crate::feed::AgentRef) -> Result<Vec<Thread>> {
@@ -163,6 +202,11 @@ impl Store {
             .filter(|t| t.evidence.iter().any(|a| a.evidence == ev))
             .collect())
     }
+}
+
+/// When a done or parked thread finished: the time of its final report.
+pub fn finished_at(t: &Thread) -> Option<Time> {
+    t.claim().filter(|c| c.state.is_final()).map(|c| c.at)
 }
 
 /// The ids of the thread files directly in `dir`; none when it's missing.

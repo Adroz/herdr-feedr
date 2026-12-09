@@ -28,6 +28,10 @@ pub const GITHUB_EVERY: Duration = Duration::from_secs(120);
 /// How often the loop pulls CI (SPEC §10.7).
 pub const CI_EVERY: Duration = Duration::from_secs(300);
 
+/// Done and parked threads older than this move to the archive on each turn
+/// of the loop, even when no weekly report runs `thread archive`.
+pub const ARCHIVE_AFTER: chrono::TimeDelta = chrono::TimeDelta::days(14);
+
 /// Run `gh api graphql` with `query` and `vars`, and return its JSON. A
 /// response with GraphQL errors is returned as is (`gh` exits non-zero
 /// for those), so the source can say what failed.
@@ -121,6 +125,9 @@ fn with_created_prs(
 /// PRs by number and replace only their entries. Returns how many PRs
 /// GitHub answered for.
 pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<usize> {
+    if store.is_archived(id) {
+        bail!("thread {id} is archived; archived threads are not pulled");
+    }
     let t = store.load(id)?;
     let prs: Vec<(&str, u64)> = t
         .evidence
@@ -223,6 +230,18 @@ fn fetch_ci(
     Ok(out)
 }
 
+/// The backstop: archive done and parked threads that finished more than
+/// [`ARCHIVE_AFTER`] before `now`. A failure is warned about, not fatal.
+fn archive_old_or_warn(store: &Store, now: Time) {
+    let cutoff = now - ARCHIVE_AFTER;
+    let moved = store
+        .lock()
+        .and_then(|lock| store.archive_finished(&lock, |at| at < cutoff));
+    if let Err(e) = moved {
+        eprintln!("feedr: puller: archive: {e:#}");
+    }
+}
+
 /// `feedr thread puller`: pull every source on its schedule (GitHub every
 /// 2 minutes, CI every 5), for ever
 /// (or once with `once`, failing if the pull fails). Only one runs at a time: a second exits at once,
@@ -236,6 +255,7 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
     };
     let mut next_ci = Instant::now();
     loop {
+        archive_old_or_warn(store, clock::now()?);
         // CI first, so GitHub looks up the PRs CI just linked to me.
         let mut ci = Ok(());
         if Instant::now() >= next_ci {

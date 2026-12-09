@@ -16,6 +16,12 @@ Behaviour of herdr's CLI and socket that feedr depends on, verified live against
 - `[[startup]]` hooks run once per enabled plugin after the session is restored and the socket is ready, and again on a live handoff. They don't run on client attach, config reload, or `plugin link`/`enable`. No client may be attached yet, so `pane layout` can report the headless size (120 columns by default).
 - `pane run <pane_id> <command>` types a command and Enter into a pane without focusing it or activating its tab.
 - `server.stop {}` shuts herdr down. herdr otherwise opens a fresh default workspace when the last pane closes.
+- `herdr agent list` prints every agent as one JSON line, so `grep` returns all of them. Filter with `jq`: `herdr agent list | jq '.result.agents[] | select(.pane_id=="w1:p81") | {agent_status, terminal_title_stripped}'`.
+
+## Environment herdr sets
+
+- **Pane processes** get `HERDR_ENV`, `HERDR_SOCKET_PATH`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID` and `HERDR_BIN_PATH` (checked live in a Claude Code pane).
+- **`[[startup]]` and other hook processes**: not checked. The puller exits when `HERDR_SOCKET_PATH` stops answering, so whether the startup hook passes that variable decides whether the puller stops with herdr. To check, log `env` from `scripts/on-startup.sh` once and restart herdr.
 
 ## Event subscriptions
 

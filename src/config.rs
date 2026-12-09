@@ -55,6 +55,9 @@ pub struct ThreadsConfig {
     /// Where thread files live. `FEEDR_THREADS_DIR` overrides it; the
     /// default is `<config dir>/threads`.
     pub dir: Option<PathBuf>,
+    /// The human's priorities list, a markdown checklist whose items may
+    /// start with a `{slug}` (SPEC §10.11). Threads only read it.
+    pub priorities_path: Option<PathBuf>,
     /// `[threads.hooks]`: the Claude Code hooks (SPEC §10.5).
     #[serde(default)]
     pub hooks: ThreadHooksConfig,
@@ -125,6 +128,7 @@ pub fn load_sidebar_config(config_dir: &std::path::Path) -> SidebarConfig {
 pub fn load_threads_config(config_dir: &std::path::Path) -> ThreadsConfig {
     let mut c = read_file_config(config_dir).threads;
     c.dir = c.dir.filter(|p| !p.as_os_str().is_empty());
+    c.priorities_path = c.priorities_path.filter(|p| !p.as_os_str().is_empty());
     c
 }
 

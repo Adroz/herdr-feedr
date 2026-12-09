@@ -172,6 +172,29 @@ impl Driver {
         d
     }
 
+    /// As [`Self::threads`], with `list` as the priorities list (SPEC §10.11).
+    pub fn threads_with_priorities(
+        threads: &[crate::thread::Thread],
+        list: &str,
+        w: u16,
+        h: u16,
+    ) -> Self {
+        let mut d = Self::threads(threads, w, h);
+        std::fs::write(d.priorities_path(), list).unwrap();
+        let path = d.priorities_path();
+        if let Some(p) = d.app.threads.as_mut() {
+            p.priorities_path = Some(path);
+            p.mark_dirty();
+        }
+        d.step();
+        d
+    }
+
+    /// Where `Driver::threads_with_priorities` keeps the priorities list.
+    pub fn priorities_path(&self) -> std::path::PathBuf {
+        self._dir.path().join("priorities.md")
+    }
+
     /// Where `Driver::threads` keeps its thread store.
     pub fn threads_dir(&self) -> std::path::PathBuf {
         self._dir.path().join("threads")

@@ -1,0 +1,595 @@
+//! `feedr thread <verb>` (SPEC §10). Every v1 verb is declared here so each
+//! feature fills in its own arm; verbs not built yet are hidden from help
+//! and fail with "not built yet".
+
+use super::resolve::{self, Context};
+use super::store::Store;
+use super::{clock, Author, ClaimedState, Entry, Evidence, GateCheck, GateOutcome, Thread, Time};
+use crate::identity;
+use anyhow::{anyhow, bail, Result};
+use clap::{Subcommand, ValueEnum};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+#[derive(Subcommand)]
+pub enum ThreadCmd {
+    /// Start a thread with a one-line goal; prints its id
+    Start {
+        /// The thread's goal, one line
+        goal: String,
+        /// The state it starts in
+        #[arg(long, value_enum, default_value_t = ClaimedState::AgentWorking)]
+        state: ClaimedState,
+        #[command(flatten)]
+        narrative: Narrative,
+        /// A tag such as batch:2026-12-08; repeatable
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        /// The thread's scratch dir
+        #[arg(long)]
+        scratch_dir: Option<PathBuf>,
+        /// The priority slug the thread serves
+        #[arg(long, hide = true)]
+        priority: Option<String>,
+        /// Report as kind:session-id (resolved like `feedr whoami` when omitted)
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Report a thread's state; with --batch, one entry per thread as JSON on stdin
+    Report {
+        /// The thread to report on
+        #[arg(required_unless_present = "batch", conflicts_with = "batch")]
+        id: Option<String>,
+        /// The state the thread is in now
+        #[arg(
+            long,
+            value_enum,
+            required_unless_present = "batch",
+            conflicts_with = "batch"
+        )]
+        state: Option<ClaimedState>,
+        #[command(flatten)]
+        narrative: Narrative,
+        /// Read a JSON list of {id, state, waiting_on, progress, next, evidence}
+        /// entries from stdin and report each
+        #[arg(long)]
+        batch: bool,
+        /// Report as kind:session-id (resolved like `feedr whoami` when omitted)
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Add a one-line note to a thread
+    Note { id: String, text: String },
+    /// Set a thread's goal, tags or scratch dir (the id never changes)
+    Set {
+        id: String,
+        field: Field,
+        /// The new value; tags take any number, none to clear
+        values: Vec<String>,
+    },
+    /// Park a thread: end work on purpose before its goal is met
+    Park {
+        id: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Print a thread and its whole log
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List threads (all but done ones by default)
+    List {
+        #[arg(long)]
+        json: bool,
+        /// Only threads in this state; repeatable
+        #[arg(long, value_enum)]
+        state: Vec<ClaimedState>,
+        /// Only threads with this tag; repeatable (all must match)
+        #[arg(long)]
+        tag: Vec<String>,
+        /// Only threads serving this priority slug
+        #[arg(long, hide = true)]
+        priority: Option<String>,
+        /// Only threads done on or after this date (YYYY-MM-DD)
+        #[arg(long, hide = true)]
+        done_since: Option<String>,
+        /// Include archived threads
+        #[arg(long, hide = true)]
+        archived: bool,
+    },
+    /// Attach evidence to a thread
+    #[command(hide = true)]
+    Attach {
+        id: String,
+        #[arg(required = true)]
+        evidence: Vec<String>,
+    },
+    /// Dismiss unclaimed evidence
+    #[command(hide = true)]
+    Dismiss { evidence: String },
+    /// Record one done-gate check
+    #[command(hide = true)]
+    Gate {
+        id: String,
+        #[arg(long, value_enum)]
+        check: GateCheck,
+        #[arg(long, value_enum)]
+        outcome: GateOutcome,
+        #[arg(long)]
+        sha: Option<String>,
+        #[arg(long)]
+        diff_hash: Option<String>,
+        #[arg(long)]
+        report: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Confirm a gated thread is done
+    #[command(hide = true)]
+    Confirm { id: String },
+    /// Mark a confirmed thread done
+    #[command(hide = true)]
+    Done { id: String },
+    /// Move done and parked threads to the archive
+    #[command(hide = true)]
+    Archive {
+        #[arg(long)]
+        done_before: String,
+    },
+    /// Re-pull one thread's facts now
+    #[command(hide = true)]
+    Pull { id: String },
+    /// Go to the thread's agent session
+    #[command(hide = true)]
+    Goto { id: String },
+    /// Stream thread events as NDJSON
+    #[command(hide = true)]
+    Watch,
+    /// Claude Code hook entry points
+    #[command(hide = true)]
+    Hook {
+        #[command(subcommand)]
+        hook: HookCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum HookCmd {
+    SessionStart,
+    Stop,
+}
+
+/// The narrative a report carries besides its state.
+#[derive(clap::Args)]
+pub struct Narrative {
+    /// Who the thread waits on (required for waiting-on-others)
+    #[arg(long)]
+    waiting_on: Option<String>,
+    /// How far the work has got
+    #[arg(long)]
+    progress: Option<String>,
+    /// The next move
+    #[arg(long)]
+    next: Option<String>,
+    /// Evidence to attach: pr:owner/repo#N, ticket:ID, deploy:PIPELINE/BUILD,
+    /// session:KIND:ID or a PR URL; repeatable
+    #[arg(long)]
+    evidence: Vec<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Field {
+    Goal,
+    Tags,
+    ScratchDir,
+    #[value(hide = true)]
+    Priority,
+}
+
+/// One entry of a `report --batch` list.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchEntry {
+    id: String,
+    state: ClaimedState,
+    #[serde(default)]
+    waiting_on: Option<String>,
+    #[serde(default)]
+    progress: Option<String>,
+    #[serde(default)]
+    next: Option<String>,
+    #[serde(default)]
+    evidence: Vec<String>,
+}
+
+/// One checked report, ready to append.
+struct Report {
+    id: String,
+    state: ClaimedState,
+    waiting_on: Option<String>,
+    progress: Option<String>,
+    next: Option<String>,
+    evidence: Vec<Evidence>,
+}
+
+fn not_built(verb: &str, section: &str) -> Result<()> {
+    bail!("`feedr thread {verb}` is not built yet (SPEC §{section})")
+}
+
+pub fn run(cmd: ThreadCmd) -> Result<()> {
+    let store = Store::from_env();
+    match cmd {
+        ThreadCmd::Start {
+            goal,
+            state,
+            narrative,
+            tags,
+            scratch_dir,
+            priority,
+            agent,
+        } => {
+            if priority.is_some() {
+                return not_built("start --priority", "10.11");
+            }
+            let goal = one_line(&goal, "goal")?;
+            let author = author(agent.as_deref(), false)?;
+            let report = check_report(String::new(), state, narrative)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            let id = store.new_id(&lock, &goal)?;
+            let mut t = Thread::new(id.clone(), goal, now);
+            t.tags = tags;
+            t.scratch_dir = scratch_dir;
+            append_report(&mut t, report, now, &author);
+            store.save(&lock, &t)?;
+            println!("{id}");
+        }
+        ThreadCmd::Report {
+            id,
+            state,
+            narrative,
+            batch,
+            agent,
+        } => {
+            let reports = if batch {
+                read_batch(std::io::stdin())?
+            } else {
+                let (Some(id), Some(state)) = (id, state) else {
+                    unreachable!("clap requires id and --state without --batch")
+                };
+                vec![check_report(id, state, narrative)?]
+            };
+            let author = author(agent.as_deref(), true)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            // Load and check every thread before writing any, so a bad
+            // entry fails the whole call rather than half of it.
+            let mut threads = Vec::new();
+            for r in &reports {
+                let t = store.load(&r.id)?;
+                t.ensure_open()?;
+                threads.push(t);
+            }
+            for (mut t, r) in threads.into_iter().zip(reports) {
+                append_report(&mut t, r, now, &author);
+                store.save(&lock, &t)?;
+                println!("{}", t.id);
+            }
+        }
+        ThreadCmd::Note { id, text } => {
+            let text = one_line(&text, "note")?;
+            let author = author(None, false)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            let mut t = store.load(&id)?;
+            t.push(now, &author, Entry::Note { text });
+            store.save(&lock, &t)?;
+        }
+        ThreadCmd::Set { id, field, values } => {
+            let lock = store.lock()?;
+            let mut t = store.load(&id)?;
+            match field {
+                Field::Goal => t.goal = one_line(&values.join(" "), "goal")?,
+                Field::Tags => t.tags = values,
+                Field::ScratchDir => match values.as_slice() {
+                    [] => t.scratch_dir = None,
+                    [dir] => t.scratch_dir = Some(PathBuf::from(dir)),
+                    _ => bail!("scratch-dir takes one path"),
+                },
+                Field::Priority => return not_built("set priority", "10.11"),
+            }
+            store.save(&lock, &t)?;
+        }
+        ThreadCmd::Park { id, reason } => {
+            let reason = one_line(&reason, "reason")?;
+            let author = author(None, false)?;
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            let mut t = store.load(&id)?;
+            t.ensure_open()?;
+            t.push(
+                now,
+                &author,
+                Entry::Report {
+                    state: ClaimedState::Parked,
+                    waiting_on: None,
+                    progress: None,
+                    next: None,
+                    evidence: Vec::new(),
+                    reason: Some(reason),
+                },
+            );
+            store.save(&lock, &t)?;
+        }
+        ThreadCmd::Show { id, json } => {
+            let t = store.load(&id)?;
+            let ctx = Context { now: clock::now()? };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&to_json(&t, &ctx))?);
+            } else {
+                print!("{}", show_text(&t, &ctx));
+            }
+        }
+        ThreadCmd::List {
+            json,
+            state,
+            tag,
+            priority,
+            done_since,
+            archived,
+        } => {
+            if priority.is_some() {
+                return not_built("list --priority", "10.11");
+            }
+            if done_since.is_some() || archived {
+                return not_built("list --done-since/--archived", "10.12");
+            }
+            let ctx = Context { now: clock::now()? };
+            let mut rows: Vec<(Thread, resolve::Resolved)> = store
+                .list_live()?
+                .into_iter()
+                .map(|t| {
+                    let r = resolve::resolve(&t, &ctx);
+                    (t, r)
+                })
+                .filter(|(t, r)| {
+                    let state_ok = if state.is_empty() {
+                        r.state != ClaimedState::Done
+                    } else {
+                        state.contains(&r.state)
+                    };
+                    state_ok && tag.iter().all(|want| t.tags.contains(want))
+                })
+                .collect();
+            // Newest activity first.
+            rows.sort_by(|(a, _), (b, _)| last_at(b).cmp(&last_at(a)).then(a.id.cmp(&b.id)));
+            if json {
+                let all: Vec<Value> = rows.iter().map(|(t, _)| to_json(t, &ctx)).collect();
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else {
+                for (t, r) in &rows {
+                    println!("{}  [{}]  {}", t.id, r.state, t.goal);
+                }
+            }
+        }
+        ThreadCmd::Attach { .. } | ThreadCmd::Dismiss { .. } => {
+            return not_built("attach/dismiss", "10.6")
+        }
+        ThreadCmd::Gate { .. } | ThreadCmd::Confirm { .. } | ThreadCmd::Done { .. } => {
+            return not_built("gate/confirm/done", "10.9")
+        }
+        ThreadCmd::Archive { .. } => return not_built("archive", "10.12"),
+        ThreadCmd::Pull { .. } => return not_built("pull", "10.3"),
+        ThreadCmd::Goto { .. } => return not_built("goto", "10.4"),
+        ThreadCmd::Watch => return not_built("watch", "10.10"),
+        ThreadCmd::Hook { .. } => return not_built("hook", "10.5"),
+    }
+    Ok(())
+}
+
+/// Who is writing. With `required`, an unresolved identity is an error, as
+/// for `feedr claim`; otherwise it falls back to the human, `me`.
+fn author(flag: Option<&str>, required: bool) -> Result<Author> {
+    let mut runner = crate::tui::dock::HerdrCli::from_env();
+    match identity::resolve(flag, &identity::SystemEnv, &mut runner) {
+        Ok(id) => Ok(Author::Session(id.agent)),
+        Err(e) if required || flag.is_some() => Err(e),
+        Err(_) => Ok(Author::Me),
+    }
+}
+
+fn one_line(s: &str, what: &str) -> Result<String> {
+    let s = s.trim();
+    if s.is_empty() {
+        bail!("the {what} is empty");
+    }
+    if s.contains('\n') {
+        bail!("the {what} must be one line");
+    }
+    Ok(s.to_string())
+}
+
+fn check_report(id: String, state: ClaimedState, n: Narrative) -> Result<Report> {
+    match state {
+        ClaimedState::Parked => bail!("park a thread with `feedr thread park <id> --reason …`"),
+        ClaimedState::Done => bail!("a thread becomes done through `feedr thread done <id>`"),
+        ClaimedState::WaitingOnOthers if n.waiting_on.is_none() => {
+            bail!("waiting-on-others needs --waiting-on (who it waits on)")
+        }
+        _ => {}
+    }
+    let evidence = n
+        .evidence
+        .iter()
+        .map(|e| e.parse())
+        .collect::<Result<Vec<Evidence>>>()?;
+    Ok(Report {
+        id,
+        state,
+        waiting_on: n.waiting_on,
+        progress: n.progress,
+        next: n.next,
+        evidence,
+    })
+}
+
+fn read_batch(input: impl std::io::Read) -> Result<Vec<Report>> {
+    let entries: Vec<BatchEntry> = serde_json::from_reader(input)
+        .map_err(|e| anyhow!("report --batch reads a JSON list of entries on stdin: {e}"))?;
+    if entries.is_empty() {
+        bail!("report --batch got no entries");
+    }
+    entries
+        .into_iter()
+        .map(|e| {
+            check_report(
+                e.id,
+                e.state,
+                Narrative {
+                    waiting_on: e.waiting_on,
+                    progress: e.progress,
+                    next: e.next,
+                    evidence: e.evidence,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Log `r` on `t` and attach its evidence, plus the reporting session.
+fn append_report(t: &mut Thread, r: Report, now: Time, author: &Author) {
+    if let Author::Session(a) = author {
+        t.attach(Evidence::Session(a.clone()), now, author);
+    }
+    for ev in &r.evidence {
+        t.attach(ev.clone(), now, author);
+    }
+    t.push(
+        now,
+        author,
+        Entry::Report {
+            state: r.state,
+            waiting_on: r.waiting_on,
+            progress: r.progress,
+            next: r.next,
+            evidence: r.evidence,
+            reason: None,
+        },
+    );
+}
+
+fn last_at(t: &Thread) -> Option<Time> {
+    t.entries().map(|s| s.at).max()
+}
+
+/// A thread as `show --json` and `list --json` print it. These field names
+/// are a contract for scripts and the overseer (SPEC §10.1).
+fn to_json(t: &Thread, ctx: &Context) -> Value {
+    let r = resolve::resolve(t, ctx);
+    let c = t.claim();
+    json!({
+        "id": t.id,
+        "goal": t.goal,
+        "state": r.state,
+        "claimed_state": c.as_ref().map(|c| c.state),
+        "waiting_on": c.as_ref().and_then(|c| c.waiting_on.clone()),
+        "progress": c.as_ref().and_then(|c| c.progress.clone()),
+        "next": c.as_ref().and_then(|c| c.next.clone()),
+        "last_report": c.as_ref().map(|c| json!({"at": c.at, "by": c.by})),
+        "park_reason": c.as_ref().and_then(|c| c.park_reason.clone()),
+        "reasons": r.reasons,
+        "stale": r.stale,
+        "evidence": t.evidence,
+        "tags": t.tags,
+        "priority": t.priority,
+        "scratch_dir": t.scratch_dir,
+        "created_at": t.created_at,
+        "log": t.log,
+    })
+}
+
+fn show_text(t: &Thread, ctx: &Context) -> String {
+    use std::fmt::Write as _;
+    let r = resolve::resolve(t, ctx);
+    let c = t.claim();
+    let mut out = String::new();
+    let _ = writeln!(out, "{} — {}", t.id, t.goal);
+    let _ = writeln!(out, "state: {}", r.state);
+    if let Some(c) = &c {
+        for (label, v) in [
+            ("waiting on", &c.waiting_on),
+            ("progress", &c.progress),
+            ("next", &c.next),
+            ("parked because", &c.park_reason),
+        ] {
+            if let Some(v) = v {
+                let _ = writeln!(out, "{label}: {v}");
+            }
+        }
+        let _ = writeln!(out, "last report: {} by {}", c.at.to_rfc3339(), c.by);
+    }
+    if !t.tags.is_empty() {
+        let _ = writeln!(out, "tags: {}", t.tags.join(", "));
+    }
+    if let Some(d) = &t.scratch_dir {
+        let _ = writeln!(out, "scratch dir: {}", d.display());
+    }
+    if !t.evidence.is_empty() {
+        let evs: Vec<String> = t.evidence.iter().map(|a| a.evidence.to_string()).collect();
+        let _ = writeln!(out, "evidence: {}", evs.join(", "));
+    }
+    let _ = writeln!(out, "\nlog:");
+    for e in &t.log {
+        let Some(s) = e.known() else {
+            let _ = writeln!(out, "  {e:?}");
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "  {} {} {}",
+            s.at.to_rfc3339(),
+            s.by,
+            entry_text(&s.entry)
+        );
+    }
+    out
+}
+
+fn entry_text(e: &Entry) -> String {
+    match e {
+        Entry::Report {
+            state,
+            waiting_on,
+            progress,
+            next,
+            evidence,
+            reason,
+        } => {
+            let mut parts = vec![format!("report {state}")];
+            for (label, v) in [
+                ("waiting on", waiting_on),
+                ("progress", progress),
+                ("next", next),
+                ("reason", reason),
+            ] {
+                if let Some(v) = v {
+                    parts.push(format!("{label}: {v}"));
+                }
+            }
+            if !evidence.is_empty() {
+                let evs: Vec<String> = evidence.iter().map(Evidence::to_string).collect();
+                parts.push(format!("evidence: {}", evs.join(", ")));
+            }
+            parts.join(" · ")
+        }
+        Entry::Note { text } => format!("note: {text}"),
+        Entry::Attach { evidence } => format!("attach {evidence}"),
+        Entry::Dismiss { evidence } => format!("dismiss {evidence}"),
+        Entry::Gate { check, outcome, .. } => format!("gate {check:?} {outcome:?}"),
+        Entry::Confirm => "confirm".to_string(),
+        Entry::Steer { text } => format!("steer: {text}"),
+    }
+}

@@ -99,7 +99,7 @@ Additions ([#22](https://github.com/Adroz/herdr-feedr/issues/22)):
 
 The same binary as the TUI. Subcommands are the machine interface to the feed:
 
-`feedr list` · `feedr show <item>` · `feedr whoami` · `feedr claim <item>` · `feedr unclaim <item>` · `feedr add [--agent-owned] <title>` · `feedr review <item> --note <line>` · `feedr done <item>` · `feedr sweep` · `feedr skill install|status`
+`feedr list` · `feedr show <item>` · `feedr whoami` · `feedr claim <item>` · `feedr unclaim <item>` · `feedr add [--agent-owned] <title>` · `feedr review <item> --note <line>` · `feedr done <item>` · `feedr sweep` · `feedr skill install|status` · `feedr thread <verb>` (work threads, §10)
 
 - `claim` writes `[~]` and stamps `@agent(<kind>:<session-id>)`. The agent ref resolves in order: `--agent <kind>:<id>` > `FEEDR_AGENT` > `herdr pane current` (only when `HERDR_ENV=1`) > `CLAUDE_CODE_SESSION_ID` → `claude:<uuid>` — the last verified identical to herdr's `agent_session.value`, so the common case needs no socket call and identity also resolves outside herdr. When none yields an id, `claim` fails non-zero naming the sources tried; it never claims untagged, because an unlinked claim is a dead link the sidebar can't jump from.
 - `whoami` prints the resolved ref and its source.
@@ -152,3 +152,86 @@ Rust. One static binary: ratatui sidebar + `feedr` CLI. Packaging copies the plu
 - Sidebar-initiated "send item to agent" (spawn) — v2 candidate; v1 links are created by claims.
 - Drag-reorder in the TUI (reorder via `$EDITOR`).
 - Task-plan transcript mirroring.
+
+## 10. Work threads ([#63](https://github.com/Adroz/herdr-feedr/issues/63))
+
+A **thread** is one piece of the human's work with one goal. It owns its evidence (PRs, ticket-board cards, deploy builds, agent sessions) and keeps a log. Agents push the narrative with `feedr thread report`; a puller adds facts; a sidebar pane shows threads grouped by state. Terms are defined in `GLOSSARY.md`. Each subsection below belongs to one ticket; a subsection marked _not built yet_ is reserved.
+
+### 10.1 Store and verbs ([#64](https://github.com/Adroz/herdr-feedr/issues/64))
+
+**Store.** One JSON file per thread, `<threads dir>/<id>.json`. The threads dir is `FEEDR_THREADS_DIR` if set, else `[threads] dir` in `config.toml`, else `<config dir>/threads`. Archived threads go to `archive/` beneath it (§10.12). The file holds the fields first (id, goal, created time, tags, priority, scratch dir, evidence), then the log. The file format is internal: read threads through `show --json` and `list --json`, never the files. Unknown fields and log entries of unknown kinds are kept as written, so an older feedr never drops what a newer one wrote.
+
+**Writes.** Every write goes through the CLI and holds one store-wide `flock` on `<threads dir>/store.lock` (the feed lock module, §6: same 5 s wait and `FEEDR_LOCK_TIMEOUT_MS`) from before the read until after the atomic rename. One lock covers the store because a batch report writes many files and an id must be unique across the live and archive dirs. Readers don't lock.
+
+**Ids.** The first five words of the goal, lower-case ASCII letters and digits joined by `-`, cut at a word to at most 32 characters (`thread` if nothing is left). When a live or archived thread has the id, `-2`, `-3`, … is added. The id is fixed when the thread starts: changing the goal never changes it.
+
+**Log.** Each entry has `at` (RFC 3339) and `by` (`kind:session-id`, or `me` for the human), and one `kind`: `report`, `note`, `attach`, `dismiss`, `gate`, `confirm` or `steer`. Times come from the CLI's clock: the local time, or `FEEDR_NOW` (an RFC 3339 time) when set, for tests.
+
+**Claimed state.** Read from the log, not stored as a field. The newest `report` gives the claimed state and who it waits on. `progress` and `next` are the newest values any report gave, so a report that leaves them out doesn't erase them. The **shown state** is the claimed state until facts arrive (§10.3). Done and parked are final: a final thread takes no more reports and can't be parked again; notes still land.
+
+**Identity.** The author resolves like `feedr claim` (§4): `--agent` > `FEEDR_AGENT` > `herdr pane current` > `CLAUDE_CODE_SESSION_ID`. `report` fails when nothing resolves, because the session must be stamped. `start`, `note` and `park` fall back to `me`. A report attaches the reporting session to the thread as `session:<kind>:<id>` evidence.
+
+**Evidence** is written `pr:owner/repo#12`, `ticket:<id>`, `deploy:<pipeline>/<build>` or `session:<kind>:<id>`. A GitHub PR URL is accepted and stored as `pr:`.
+
+**Verbs:**
+
+- `feedr thread start <goal> [--state S] [--waiting-on W] [--progress P] [--next N] [--evidence E]… [--tag T]… [--scratch-dir D]` creates a thread and prints its id. Its first log entry is a report (state `agent-working` unless `--state` says otherwise).
+- `feedr thread report <id> --state S [--waiting-on W] [--progress P] [--next N] [--evidence E]…` appends a report and attaches its evidence. `S` is `waiting-on-me`, `waiting-on-others` (needs `--waiting-on`), `agent-working` or `ready-to-close`. Parked and done have their own verbs.
+- `feedr thread report --batch` reads a JSON list on stdin, one entry per thread: `{"id", "state", "waiting_on"?, "progress"?, "next"?, "evidence"?: [..]}`. Unknown keys are refused. Every entry is checked and every thread loaded before any is written, so a bad entry fails the whole call. The session is attached to every thread in the list. It prints each id.
+- `feedr thread note <id> <text>` appends a one-line note.
+- `feedr thread set <id> goal|tags|scratch-dir <value>…` sets a field. `tags` takes any number of values (none clears them). `priority` is §10.11.
+- `feedr thread park <id> --reason <why>` appends a `parked` report with the reason.
+- `feedr thread show <id> [--json]` prints the thread and its whole log.
+- `feedr thread list [--json] [--state S]… [--tag T]…` prints threads, newest activity first: by default every live thread except done ones; `--state` picks states, and each `--tag` must match.
+
+**JSON** (`show --json`, and each element of `list --json`). These names are a contract for scripts, the overseer and the weekly report: `id`, `goal`, `state` (shown), `claimed_state`, `waiting_on`, `progress`, `next`, `last_report` (`{at, by}`), `park_reason`, `reasons` (why a state was forced, §10.3), `stale` (`[{rule, why}]`, §10.3), `evidence` (`[{ref, attached_at, attached_by}]`), `tags`, `priority`, `scratch_dir`, `created_at`, `log`. States are spelled `waiting-on-me`, `waiting-on-others`, `agent-working`, `ready-to-close`, `parked`, `done`.
+
+The other v1 verbs (`attach`, `dismiss`, `gate`, `confirm`, `done`, `archive`, `pull`, `goto`, `watch`, `hook session-start|stop`) and the `list --priority`, `--done-since` and `--archived` filters are declared but hidden, and fail with "not built yet" until their subsections land. `prompt`, `start-session` and `refresh` are reserved names for steering and are not declared.
+
+### 10.2 Sidebar: groups, rows, recall card ([#65](https://github.com/Adroz/herdr-feedr/issues/65))
+
+_Not built yet._
+
+### 10.3 GitHub facts, forced state and stale rules ([#66](https://github.com/Adroz/herdr-feedr/issues/66))
+
+_Not built yet._
+
+### 10.4 Agent liveness and go to session ([#67](https://github.com/Adroz/herdr-feedr/issues/67))
+
+_Not built yet._
+
+### 10.5 Claude Code hooks ([#68](https://github.com/Adroz/herdr-feedr/issues/68))
+
+_Not built yet._
+
+### 10.6 Unclaimed evidence: attach and dismiss ([#69](https://github.com/Adroz/herdr-feedr/issues/69))
+
+_Not built yet._
+
+### 10.7 CI facts ([#70](https://github.com/Adroz/herdr-feedr/issues/70))
+
+_Not built yet._
+
+### 10.8 Ticket-board facts ([#71](https://github.com/Adroz/herdr-feedr/issues/71))
+
+_Not built yet._
+
+### 10.9 Done gate, confirm and done ([#72](https://github.com/Adroz/herdr-feedr/issues/72))
+
+_Not built yet._
+
+### 10.10 Overseer ([#73](https://github.com/Adroz/herdr-feedr/issues/73))
+
+_Not built yet._
+
+### 10.11 Priority link ([#74](https://github.com/Adroz/herdr-feedr/issues/74))
+
+_Not built yet._
+
+### 10.12 Archive and report queries ([#75](https://github.com/Adroz/herdr-feedr/issues/75))
+
+_Not built yet._
+
+### 10.13 Stacked placement ([#76](https://github.com/Adroz/herdr-feedr/issues/76))
+
+_Not built yet._

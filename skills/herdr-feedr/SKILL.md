@@ -125,6 +125,8 @@ working, not an obstacle to route around.
 - `feedr sidebar` launches the human's TUI pane. You have no reason to run it.
 - `feedr skill install` / `feedr skill status` manage this skill file's installed copies —
   the human's business, not part of working the feed.
+- `feedr thread …` records work threads, which are separate from the feed. Use it only
+  when the human asks you to report on a thread; `feedr thread --help` lists its verbs.
 
 ## A worked example
 

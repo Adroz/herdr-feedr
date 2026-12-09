@@ -79,6 +79,11 @@ enum Cmd {
     },
     /// Archive human [x] items under "# Done"; delete agent [x] items
     Sweep,
+    /// Work threads: start, report on and read them (SPEC §10)
+    Thread {
+        #[command(subcommand)]
+        command: crate::thread::cli::ThreadCmd,
+    },
     /// Manage this plugin's agent skill (its installed copies)
     Skill {
         #[command(subcommand)]
@@ -228,15 +233,21 @@ fn item_line(it: &crate::feed::Item, live: &HashSet<String>) -> String {
 }
 
 pub fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let Cli { file, command } = Cli::parse();
+    // Threads have their own store and lock; the feed (and --file) play no
+    // part in them.
+    let command = match command {
+        Cmd::Thread { command } => return crate::thread::cli::run(command),
+        other => other,
+    };
     let path = config::resolve_feed_path(
-        cli.file.clone(),
+        file,
         std::env::var_os("FEEDR_FEED")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),
         &config::default_config_dir(),
     );
-    if let Cmd::Sidebar { dock } = &cli.command {
+    if let Cmd::Sidebar { dock } = &command {
         let cfg = config::load_sidebar_config(&config::default_config_dir());
         if *dock {
             let mut runner = crate::tui::dock::HerdrCli::from_env();
@@ -247,7 +258,7 @@ pub fn run() -> Result<()> {
         }
         return crate::tui::run(path, cfg);
     }
-    if let Cmd::AutoDockHook { tab_id, force } = &cli.command {
+    if let Cmd::AutoDockHook { tab_id, force } = &command {
         let cfg = config::load_sidebar_config(&config::default_config_dir());
         if !cfg.auto_dock && !force {
             return Ok(()); // feature disabled — silent no-op, not an error
@@ -269,14 +280,14 @@ pub fn run() -> Result<()> {
         println!("{msg}");
         return Ok(());
     }
-    if let Cmd::FitSidebar { pane } = &cli.command {
+    if let Cmd::FitSidebar { pane } = &command {
         let cfg = config::load_sidebar_config(&config::default_config_dir());
         let mut runner = crate::tui::dock::HerdrCli::from_env();
         let mut client = crate::tui::socket::UnixSocketClient::from_env();
         crate::tui::dock::fit_width(&mut runner, &mut client, &cfg, pane)?;
         return Ok(());
     }
-    if let Cmd::ReviveSidebars { fit, wait } = &cli.command {
+    if let Cmd::ReviveSidebars { fit, wait } = &command {
         let cfg = config::load_sidebar_config(&config::default_config_dir());
         let exe = std::env::current_exe()?;
         // The binary lives at <plugin root>/target/release/feedr.
@@ -311,10 +322,10 @@ pub fn run() -> Result<()> {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
-    if let Cmd::Skill { command } = &cli.command {
+    if let Cmd::Skill { command } = &command {
         return run_skill(command);
     }
-    if let Cmd::Whoami = &cli.command {
+    if let Cmd::Whoami = &command {
         let mut runner = crate::tui::dock::HerdrCli::from_env();
         let id = identity::resolve(None, &identity::SystemEnv, &mut runner)?;
         println!("{} (from {})", id.agent, id.source.label());
@@ -322,7 +333,7 @@ pub fn run() -> Result<()> {
     }
     // Writers hold the feed lock from before the read until after the
     // atomic save (SPEC §6); readers don't lock.
-    let _lock = match cli.command {
+    let _lock = match command {
         Cmd::List | Cmd::Show { .. } => None,
         _ => Some(lock::acquire(&path, lock::timeout_from_env())?),
     };
@@ -333,7 +344,7 @@ pub fn run() -> Result<()> {
     };
     let mut doc = parse(&text);
 
-    match cli.command {
+    match command {
         Cmd::List => {
             let mut herdr = crate::tui::socket::UnixSocketClient::from_env();
             let live = live_sessions(&identity::SystemEnv, &mut herdr);
@@ -432,6 +443,7 @@ pub fn run() -> Result<()> {
         | Cmd::FitSidebar { .. }
         | Cmd::ReviveSidebars { .. }
         | Cmd::Whoami
+        | Cmd::Thread { .. }
         | Cmd::Skill { .. } => {
             unreachable!()
         }

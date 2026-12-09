@@ -2,10 +2,13 @@
 //! feature fills in its own arm; verbs not built yet are hidden from help
 //! and fail with "not built yet".
 
+use super::live::Live;
 use super::resolve::{self, Context};
 use super::store::Store;
 use super::{clock, Author, ClaimedState, Entry, Evidence, GateCheck, GateOutcome, Thread, Time};
+use super::{goto, tokens};
 use crate::identity;
+use crate::tui::socket::UnixSocketClient;
 use anyhow::{anyhow, bail, Result};
 use clap::{Subcommand, ValueEnum};
 use serde::Deserialize;
@@ -142,8 +145,7 @@ pub enum ThreadCmd {
     /// Re-pull one thread's facts now
     #[command(hide = true)]
     Pull { id: String },
-    /// Go to the thread's agent session
-    #[command(hide = true)]
+    /// Go to the thread's newest live session, or resume the newest one in a new tab
     Goto { id: String },
     /// Stream thread events as NDJSON
     #[command(hide = true)]
@@ -246,7 +248,9 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             t.scratch_dir = scratch_dir;
             append_report(&mut t, report, now, &author);
             store.save(&lock, &t)?;
+            drop(lock);
             println!("{id}");
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Report {
             id,
@@ -279,6 +283,8 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 store.save(&lock, &t)?;
                 println!("{}", t.id);
             }
+            drop(lock);
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Note { id, text } => {
             let text = one_line(&text, "note")?;
@@ -324,10 +330,12 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 },
             );
             store.save(&lock, &t)?;
+            drop(lock);
+            tokens::push_from_cli(&store, now);
         }
         ThreadCmd::Show { id, json } => {
             let t = store.load(&id)?;
-            let ctx = Context { now: clock::now()? };
+            let ctx = context()?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&to_json(&t, &ctx))?);
             } else {
@@ -348,7 +356,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             if done_since.is_some() || archived {
                 return not_built("list --done-since/--archived", "10.12");
             }
-            let ctx = Context { now: clock::now()? };
+            let ctx = context()?;
             let mut rows: Vec<(Thread, resolve::Resolved)> = store
                 .list_live()?
                 .into_iter()
@@ -384,7 +392,12 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         }
         ThreadCmd::Archive { .. } => return not_built("archive", "10.12"),
         ThreadCmd::Pull { .. } => return not_built("pull", "10.3"),
-        ThreadCmd::Goto { .. } => return not_built("goto", "10.4"),
+        ThreadCmd::Goto { id } => {
+            let t = store.load(&id)?;
+            let mut herdr = UnixSocketClient::from_env();
+            let live = Live::query(&mut herdr, clock::now()?).unwrap_or_default();
+            println!("{}", goto::goto(&t, &live, &mut herdr)?);
+        }
         ThreadCmd::Watch => return not_built("watch", "10.10"),
         ThreadCmd::Hook { hook } => match hook {
             HookCmd::SessionStart => super::hooks::session_start(&store, std::io::stdin())?,
@@ -392,6 +405,15 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// What the resolver needs, with herdr's agents when herdr answers.
+fn context() -> Result<Context> {
+    let now = clock::now()?;
+    Ok(Context {
+        now,
+        live: Live::query(&mut UnixSocketClient::from_env(), now),
+    })
 }
 
 /// Who is writing. With `required`, an unresolved identity is an error, as

@@ -148,7 +148,7 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
         Span::styled(rest, dim()),
     ]);
     let mut lines = vec![top, Line::raw("")];
-    if let Some(e) = &panel.error {
+    for e in panel.error.iter().chain(&panel.notice) {
         lines.push(Line::styled(ellipsize(e, w), Style::new().fg(theme::RED)));
     }
     let rows = panel.rows();
@@ -308,6 +308,11 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
         l.push(Line::raw(""));
         for x in wrap(&hints.join(" · "), w) {
             l.push(label(&x));
+        }
+    }
+    if let Some(n) = &panel.notice {
+        for x in wrap(n, w) {
+            l.push(Line::styled(x, Style::new().fg(theme::RED)));
         }
     }
     l

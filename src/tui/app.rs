@@ -838,6 +838,18 @@ impl App {
     }
 
     pub fn on_event(&mut self, ev: crate::tui::AppEvent) {
+        use crate::tui::AppEvent as E;
+        let agents_changed = matches!(ev, E::Agents(_) | E::AgentStatus { .. } | E::SocketDown);
+        let down = ev == E::SocketDown;
+        self.apply_event(ev);
+        // The threads panel judges liveness from the same statuses.
+        if let (true, Some(panel)) = (agents_changed, self.threads.as_mut()) {
+            let agents = (!down).then(|| self.statuses.values());
+            panel.set_agents(agents, self.clock.wall());
+        }
+    }
+
+    fn apply_event(&mut self, ev: crate::tui::AppEvent) {
         match ev {
             crate::tui::AppEvent::FeedChanged => self.reload(),
             crate::tui::AppEvent::ThreadsChanged | crate::tui::AppEvent::FactsChanged => {

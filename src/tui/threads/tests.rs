@@ -230,18 +230,18 @@ fn keys_not_built_yet_do_nothing_and_have_no_hint() {
     let mut d = Driver::threads(&board(), 46, 24);
     down(&mut d, 1);
     let list = d.screen();
-    for c in ['g', 'r', 'o', 'a', 'd', 'p', 's', 'R'] {
+    for c in ['r', 'o', 'a', 'd', 'p', 's', 'R'] {
         d.key(KeyCode::Char(c), KeyModifiers::NONE);
         assert_eq!(d.screen(), list, "{c} on the list");
     }
     enter(&mut d);
     let card = d.screen();
-    for c in ['g', 'r', 'o', 'a', 'd', 'p', 's', 'R'] {
+    for c in ['r', 'o', 'a', 'd', 'p', 's', 'R'] {
         d.key(KeyCode::Char(c), KeyModifiers::NONE);
         assert_eq!(d.screen(), card, "{c} on the card");
     }
     assert!(d.herdr_calls().is_empty(), "{:?}", d.herdr_calls());
-    for hint in ["go to session", "re-pull", "open PR", "attach", "dismiss"] {
+    for hint in ["re-pull", "open PR", "attach", "dismiss"] {
         assert!(!card.iter().any(|l| l.contains(hint)), "{hint} hinted");
     }
     assert!(!d.exit_requested());
@@ -325,4 +325,198 @@ fn a_report_made_this_minute_reads_just_now_on_the_card() {
         "{:#?}",
         d.screen()
     );
+}
+
+// ---- Liveness and go to session (SPEC §10.4) ----
+
+use crate::tui::socket::{AgentInfo, AgentStatus};
+
+fn herdr_agent(pane: &str, session: &str, status: AgentStatus) -> AgentInfo {
+    AgentInfo {
+        pane_id: pane.into(),
+        kind: "claude".into(),
+        session_id: session.into(),
+        status,
+    }
+}
+
+/// An agent-working thread reported 2 h ago by `claude:0198f3ab`, which
+/// is attached.
+fn working_thread() -> Thread {
+    let mut t = thread(
+        "add-retry",
+        "Add retry to the upload client",
+        ClaimedState::AgentWorking,
+        2 * 60,
+    );
+    t.attach(
+        Evidence::Session(AgentRef::parse("claude:0198f3ab").unwrap()),
+        ago(2 * 60),
+        &agent(),
+    );
+    t
+}
+
+/// The Agent working group, opened.
+fn open_working(d: &mut Driver) {
+    enter(d);
+}
+
+fn calls_but_tokens(d: &Driver) -> Vec<String> {
+    d.herdr_calls()
+        .into_iter()
+        .filter(|c| !c.starts_with("report_metadata") && c != "list_panes")
+        .collect()
+}
+
+#[test]
+fn says_working_with_an_idle_session_shows_the_stale_reason_in_yellow() {
+    let mut d = Driver::threads(&[working_thread()], 46, 12);
+    open_working(&mut d);
+    let row = |d: &Driver| {
+        d.screen()
+            .iter()
+            .position(|l| l.starts_with("▌Add retry"))
+            .unwrap()
+    };
+    assert_eq!(
+        d.screen()[row(&d) + 1],
+        "▌working                                    2h",
+        "liveness unknown until herdr answers: no flag"
+    );
+    d.push(AppEvent::Agents(vec![herdr_agent(
+        "w1:p7",
+        "0198f3ab",
+        AgentStatus::Idle,
+    )]));
+    insta::assert_snapshot!("threads_stale_no_live_session", d.screen().join("\n"));
+    let r = row(&d);
+    assert_eq!(
+        d.screen()[r + 1],
+        "▌says working, no live session for 2 h      2h"
+    );
+    assert_eq!(d.cell_fg(1, r as u16 + 1), crate::tui::theme::YELLOW);
+
+    // The session starts working: the flag goes.
+    d.push(AppEvent::AgentStatus {
+        pane_id: "w1:p7".into(),
+        status: AgentStatus::Working,
+    });
+    assert_eq!(
+        d.screen()[r + 1],
+        "▌working                                    2h"
+    );
+}
+
+#[test]
+fn the_stale_flag_appears_as_time_passes_without_any_event() {
+    let mut t = working_thread();
+    // Reported 10 minutes ago: not stale yet.
+    t.log.clear();
+    report(&mut t, ClaimedState::AgentWorking, 10, |_| {});
+    let mut d = Driver::threads(&[t], 46, 12);
+    open_working(&mut d);
+    d.push(AppEvent::Agents(vec![]));
+    assert!(!d.screen().iter().any(|l| l.contains("says working")));
+    d.advance(std::time::Duration::from_secs(6 * 60));
+    assert!(
+        d.screen()
+            .iter()
+            .any(|l| l.contains("says working, no live session for 16 min")),
+        "{:#?}",
+        d.screen()
+    );
+}
+
+#[test]
+fn g_on_the_card_focuses_the_live_session_and_is_hinted() {
+    let mut d = Driver::threads(&[working_thread()], 46, 24);
+    d.push(AppEvent::Agents(vec![herdr_agent(
+        "w1:p7",
+        "0198f3ab",
+        AgentStatus::Working,
+    )]));
+    open_working(&mut d);
+    down(&mut d, 1);
+    enter(&mut d);
+    assert!(d.screen().iter().any(|l| l.contains("g go to session")));
+    d.key(KeyCode::Char('g'), KeyModifiers::NONE);
+    assert_eq!(calls_but_tokens(&d), ["focus_agent w1:p7"]);
+}
+
+#[test]
+fn g_on_a_list_row_with_no_live_session_resumes_it_in_a_new_tab() {
+    let mut d = Driver::threads(&[working_thread()], 46, 24);
+    d.push(AppEvent::Agents(vec![]));
+    open_working(&mut d);
+    down(&mut d, 1);
+    d.key(KeyCode::Char('g'), KeyModifiers::NONE);
+    assert_eq!(
+        calls_but_tokens(&d),
+        [
+            "create_tab resume claude",
+            "agent_start feedr-resume-0198f3ab claude w9:p9 --resume 0198f3ab",
+        ]
+    );
+}
+
+#[test]
+fn g_on_a_header_or_a_thread_with_no_session_does_nothing_but_say_so() {
+    let mut d = Driver::threads(&board(), 46, 24);
+    d.key(KeyCode::Char('g'), KeyModifiers::NONE);
+    assert!(calls_but_tokens(&d).is_empty());
+    down(&mut d, 1);
+    let mut t = board().remove(1);
+    t.evidence.clear();
+    d.write_thread(&t);
+    d.push(AppEvent::ThreadsChanged);
+    d.key(KeyCode::Char('g'), KeyModifiers::NONE);
+    assert!(calls_but_tokens(&d).is_empty());
+    assert!(
+        d.screen()
+            .iter()
+            .any(|l| l.contains("rename-config-keys has no session")),
+        "{:#?}",
+        d.screen()
+    );
+}
+
+#[test]
+fn agent_panes_get_thread_tokens_on_change_and_again_before_the_ttl() {
+    let mut d = Driver::threads(&[working_thread()], 46, 24);
+    let tokens = |d: &Driver| -> Vec<String> {
+        d.herdr_calls()
+            .into_iter()
+            .filter(|c| c.starts_with("report_metadata"))
+            .collect()
+    };
+    assert!(tokens(&d).is_empty(), "no agents known yet");
+    d.push(AppEvent::Agents(vec![herdr_agent(
+        "w1:p7",
+        "0198f3ab",
+        AgentStatus::Working,
+    )]));
+    let want = "report_metadata w1:p7 herdr-feedr feedr_thread=add-retry \
+                feedr_state=agent-working ttl=86400000";
+    assert_eq!(tokens(&d), [want]);
+
+    // Nothing changed: no repeat within the refresh period.
+    d.advance(std::time::Duration::from_secs(60 * 60));
+    assert_eq!(tokens(&d).len(), 1);
+
+    // A new state is reported at once.
+    let mut t = working_thread();
+    report(&mut t, ClaimedState::WaitingOnMe, 0, |_| {});
+    d.write_thread(&t);
+    d.push(AppEvent::ThreadsChanged);
+    assert_eq!(
+        tokens(&d).last().unwrap(),
+        "report_metadata w1:p7 herdr-feedr feedr_thread=add-retry \
+         feedr_state=waiting-on-me ttl=86400000"
+    );
+
+    // Unchanged tokens are reported again before the 24 h TTL runs out.
+    let n = tokens(&d).len();
+    d.advance(std::time::Duration::from_secs(6 * 60 * 60 + 60));
+    assert_eq!(tokens(&d).len(), n + 1);
 }

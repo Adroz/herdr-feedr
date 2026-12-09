@@ -1,6 +1,6 @@
 ---
 source: src/tui/threads/tests.rs
-assertion_line: 220
+assertion_line: 222
 expression: "d.screen().join(\"\\n\")"
 ---
 ← Esc back
@@ -22,3 +22,5 @@ Last report
 2h ago by claude:01…
 Sessions
 claude:0198f3ab
+
+g go to session

@@ -12,13 +12,16 @@ pub mod view;
 mod tests;
 
 use crate::config::SidebarConfig;
+use crate::thread::live::Live;
 use crate::thread::resolve::{self, Context, Resolved};
 use crate::thread::store::Store;
+use crate::thread::tokens::{self, Tokens};
 use crate::thread::{Claim, ClaimedState, Thread, Time};
 use crate::tui::app::App;
+use crate::tui::socket::{AgentInfo, Herdr};
 use crate::tui::AppEvent;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The groups, in the order the pane shows them.
@@ -108,8 +111,8 @@ pub enum ThreadAction {
 pub fn built(a: ThreadAction) -> bool {
     use ThreadAction::*;
     match a {
-        Up | Down | NextGroup | Open | Back | Quit => true,
-        Goto | Repull | OpenPr | Attach | Dismiss | Prompt | StartSession | Refresh => false,
+        Up | Down | NextGroup | Open | Back | Quit | Goto => true,
+        Repull | OpenPr | Attach | Dismiss | Prompt | StartSession | Refresh => false,
     }
 }
 
@@ -195,7 +198,25 @@ pub struct ThreadsPanel {
     pub error: Option<String>,
     /// A watched file changed; reload before the next draw.
     dirty: bool,
+    /// herdr's agents and when each session was last seen working
+    /// (SPEC §10.4). Kept across a socket drop, so the history survives.
+    live: Live,
+    /// Whether herdr is answering. When it isn't, liveness is unknown and
+    /// no liveness rule applies.
+    live_known: bool,
+    /// When the shown states were last resolved: they are resolved again
+    /// every minute, as stale rules depend on the time.
+    resolved_at: Option<Time>,
+    /// The tokens last reported per pane, and when every pane was last
+    /// reported (SPEC §10.4).
+    pushed: HashMap<String, Tokens>,
+    pushed_at: Option<Time>,
+    /// The outcome of the last `g`, shown until the next key.
+    pub notice: Option<String>,
 }
+
+/// How often the shown states are resolved again with no file change.
+const RESOLVE_EVERY: chrono::Duration = chrono::Duration::minutes(1);
 
 impl ThreadsPanel {
     pub fn new(store: Store) -> Self {
@@ -212,6 +233,75 @@ impl ThreadsPanel {
             skipped: 0,
             error: None,
             dirty: true,
+            live: Live::default(),
+            live_known: false,
+            resolved_at: None,
+            pushed: HashMap::new(),
+            pushed_at: None,
+            notice: None,
+        }
+    }
+
+    /// herdr's latest agents, or `None` when its socket went down.
+    pub fn set_agents<'a>(
+        &mut self,
+        agents: Option<impl IntoIterator<Item = &'a AgentInfo>>,
+        now: Time,
+    ) {
+        self.live_known = agents.is_some();
+        if let Some(a) = agents {
+            self.live.update(a, now);
+        }
+        self.dirty = true;
+    }
+
+    /// The thread the card shows, else the thread under the cursor.
+    fn target(&self) -> Option<&Thread> {
+        if let Some(s) = self.card_thread() {
+            return Some(&s.thread);
+        }
+        match self.selected().map(|i| self.rows()[i]) {
+            Some(Row::Thread(i)) => Some(&self.shown[i].thread),
+            _ => None,
+        }
+    }
+
+    /// `g` (SPEC §10.4): what `feedr thread goto` does, for the thread the
+    /// card shows or the cursor is on. A failure is left in `notice`.
+    pub fn goto(&mut self, herdr: &mut dyn Herdr) {
+        let Some(t) = self.target() else { return };
+        self.notice = crate::thread::goto::goto(t, &self.live, herdr)
+            .err()
+            .map(|e| format!("{e:#}"));
+    }
+
+    /// Report thread tokens on agent panes (SPEC §10.4): a pane whose
+    /// tokens changed at once, and every pane again each
+    /// [`tokens::REFRESH`], inside herdr's 24 h TTL. Best effort.
+    pub fn sync_tokens(&mut self, herdr: &mut dyn Herdr, now: Time) {
+        if !self.live_known {
+            return;
+        }
+        let shown: Vec<(&Thread, ClaimedState)> = self
+            .shown
+            .iter()
+            .map(|s| (&s.thread, s.resolved.state))
+            .collect();
+        let plan = tokens::plan(&shown, &self.live);
+        let all = self.pushed_at.is_none_or(|at| now - at >= tokens::REFRESH);
+        let due: Vec<_> = plan
+            .into_iter()
+            .filter(|p| all || self.pushed.get(&p.pane_id) != Some(&p.tokens))
+            .collect();
+        if all {
+            self.pushed_at = Some(now);
+        }
+        if due.is_empty() {
+            return;
+        }
+        let _ = tokens::push(herdr, &due);
+        for p in due {
+            self.pushed.insert(p.pane_id, p.tokens);
         }
     }
 
@@ -221,7 +311,8 @@ impl ThreadsPanel {
 
     /// Re-read the store if a watched file changed since the last read.
     pub fn reload_if_dirty(&mut self, now: Time) {
-        if self.dirty {
+        let old = self.resolved_at.is_some_and(|at| now - at >= RESOLVE_EVERY);
+        if self.dirty || old {
             self.dirty = false;
             self.reload(now);
         }
@@ -239,7 +330,11 @@ impl ThreadsPanel {
         };
         self.error = None;
         self.skipped = skipped.len();
-        let ctx = Context { now };
+        self.resolved_at = Some(now);
+        let ctx = Context {
+            now,
+            live: self.live_known.then(|| self.live.clone()),
+        };
         let mut shown: Vec<Shown> = threads
             .into_iter()
             .filter_map(|thread| {
@@ -411,9 +506,15 @@ pub fn handle_event(app: &mut App, ev: &Event) {
         app.should_quit = true;
         return;
     }
-    if let Some(panel) = app.threads.as_mut() {
-        panel.apply(action);
+    let Some(panel) = app.threads.as_mut() else {
+        return;
+    };
+    panel.notice = None;
+    if action == ThreadAction::Goto {
+        panel.goto(app.herdr.as_mut());
+        return;
     }
+    panel.apply(action);
 }
 
 /// `feedr threads`: run the sidebar loop with the threads panel in place

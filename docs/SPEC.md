@@ -216,7 +216,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **Stale rules.** Each adds `{rule, why}` to `stale` and never changes the state. Rule 1 and 5 are §10.4 and §10.9.
 
-- 2 `ready-but-unfinished`: the claim is ready to close and the facts say an attached PR is open: `says ready, PR #12 still open` (or `says ready, N PRs still open`), or a card is outside a done section (§10.8).
+- 2 `ready-but-unfinished`: the claim is ready to close and the facts say an attached PR is open: `says ready, PR #12 still open` (or `says ready, N PRs still open`), or a card is outside a done section (§10.8), or a deploy failed, is running or is missing (§10.7); the why lists each, joined by commas.
 - 3 `others-quiet`: the claim is waiting on others and nothing has changed for 3 working days: no log entry, no attach, no `updated_at` on the thread's evidence. Working days are Monday to Friday, counted as 24-hour stretches in the current offset: `no change for 3 working days`.
 - 4 `unknown-pr`: the newest report's waiting on, progress or next names a PR the thread's evidence doesn't hold: a GitHub PR URL, `owner/repo#N`, or `PR #N` / `PR#N` (a bare `#N` is not taken for a PR): `names PR #13, not in evidence`.
 
@@ -269,7 +269,15 @@ A branch or join that points at two threads gives the evidence to neither. Evide
 
 ### 10.7 CI facts ([#70](https://github.com/Adroz/herdr-feedr/issues/70))
 
-_Not built yet._
+**Config.** `[threads.ci]` in `config.toml`: `api` (the REST address of the CI org's pipelines), `token_service` (the keychain service holding the token), `me` (my CI user id), `pipelines` (whose builds are listed), `started_by_key` and `pr_key` (build meta-data keys naming who a build ran for and the PR it opened), and `[threads.ci.deploy]`: `pipelines` (every build in them is a deploy), `message_prefix` and `item_env` (a build whose message starts with the prefix, or whose environment has the variable, is a deploy; the variable's value is the deployed item). All names are the user's; none is built in.
+
+**Pull.** The puller pulls CI every 5 minutes, before GitHub. The token comes from `security find-generic-password [-a $USER] -s <token_service> -w` (`FEEDR_SECURITY_BIN` overrides `security`). Each request is `curl -sS -w '\n%{http_code}' --config - <url>` (`FEEDR_CURL_BIN` overrides `curl`), with the `Authorization: Bearer` header written to curl's stdin, so the token is never on a command line. For each pipeline it lists `<api>/pipelines/<pipeline>/builds?per_page=100`, then fetches `<api>/pipelines/<pipeline>/builds/<n>` for each deploy a live, unfinished thread holds that the lists missed (a 404 leaves it out). A full pull replaces CI's entries and PR links; a failed one keeps them and records `error`.
+
+**Builds I started.** A build is mine when its `creator.id` or its `started_by_key` meta-data is `me`. My deploy builds, and any build a thread holds, become `deploy:<pipeline>/<number>` entries (source `ci`, `url`, `title` = message, `updated_at` = finished or created) with `{"fact": "deploy", "result": "passed"|"failed"|"canceled"|"running", "item"?}` (`canceled` also covers skipped and not run; anything unfinished is `running`). A build of mine whose `pr_key` meta-data is a GitHub PR URL adds `created_prs.<pr evidence>` = `{"source", "fetched_at", "build": "<pipeline>/<number>", "url"?, "started_by"}` to the cache: the PR a bot opened for me. The GitHub pull looks those PRs up by number when its search (which finds only PRs I authored) misses them, so they get GitHub facts like my own.
+
+**Unverified.** Without `api` and `token_service`, or without a token, nothing is fetched and nothing fails: CI's entries are removed, `sources.ci.unverified` says why (`CI not configured`, `no CI token`), and each deploy on a thread reads `· deploy <pipeline>/<n> unverified: <why>` in the facts, as in §10.8.
+
+**Facts and stale rule 2.** A deploy reads `✓ deploy <pipeline>/<n> passed`, `✗ … failed|canceled` or `· … running`. Stale rule 2 also fires when the claim is ready to close and a deploy the thread holds failed, was canceled or is still running, or is missing (CI has pulled and has no entry for it); unverified deploys, and deploys before CI's first pull, say nothing. Its why lists each unfinished item after the open PRs: `says ready, PR #12 still open, deploy widget-release/41 failed`.
 
 ### 10.8 Ticket-board facts ([#71](https://github.com/Adroz/herdr-feedr/issues/71))
 
@@ -286,7 +294,7 @@ A card the board refuses is left out and its message recorded in `sources.ticket
 
 **Unverified.** Evidence whose source is unverified reads `· ticket:1200 unverified: <why>` in `show`'s facts and on the card. A thread whose checkable evidence is all unverified is `unverified` too (as a thread with no evidence is): `show` says `unverified: nothing can check its evidence`, and its row reads `unverified · <reason>`.
 
-**State.** A `comment-for-me` fact forces **waiting on me** (`ticket-comment`, after `conflicted` in `reasons`; the row reads `ticket comment`), whatever the card's section. A card's section is its evidence state for stale rule 2: on a ready-to-close claim, a card not in a done section is unfinished: `says ready, ticket:1200 in In review` (with open PRs too, `says ready, N items not finished`). On the card and in `show`: `✓ ticket:1200 in Done`, `· ticket:1200 in In review`, `✗ ticket:1200 comment from <name>`.
+**State.** A `comment-for-me` fact forces **waiting on me** (`ticket-comment`, after `conflicted` in `reasons`; the row reads `ticket comment`), whatever the card's section. A card's section is its evidence state for stale rule 2: on a ready-to-close claim, a card not in a done section is unfinished: `says ready, ticket:1200 in In review` (listed after open PRs and before deploys, §10.7: `says ready, PR #12 still open, ticket:1200 in In review`). On the card and in `show`: `✓ ticket:1200 in Done`, `· ticket:1200 in In review`, `✗ ticket:1200 comment from <name>`.
 
 ### 10.9 Done gate, confirm and done ([#72](https://github.com/Adroz/herdr-feedr/issues/72))
 

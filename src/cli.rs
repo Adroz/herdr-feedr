@@ -118,8 +118,8 @@ enum Cmd {
         #[arg(long)]
         pane: String,
     },
-    /// Internal: relaunch the sidebar in panes a herdr restart restored as
-    /// bare shells. Run by scripts/on-startup.sh (herdr-plugin.toml's
+    /// Internal: relaunch the sidebar and the threads pane in panes a herdr
+    /// restart restored as bare shells. Run by scripts/on-startup.sh (herdr-plugin.toml's
     /// `[[startup]]` hook); safe to run by hand.
     #[command(hide = true)]
     ReviveSidebars {
@@ -316,7 +316,7 @@ pub fn run() -> Result<()> {
                 &mut sent,
             )?;
             for pane_id in &revived {
-                println!("revived sidebar pane {pane_id}");
+                println!("revived pane {pane_id}");
             }
             if not_ready.is_empty() || std::time::Instant::now() >= deadline {
                 for pane_id in &not_ready {

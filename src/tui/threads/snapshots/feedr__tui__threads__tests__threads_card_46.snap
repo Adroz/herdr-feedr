@@ -1,6 +1,5 @@
 ---
 source: src/tui/threads/tests.rs
-assertion_line: 222
 expression: "d.screen().join(\"\\n\")"
 ---
 ← Esc back
@@ -21,4 +20,4 @@ Facts
 Sessions
 claude:0198f3ab
 
-r re-pull · o open PR
+g go to session · r re-pull · o open PR

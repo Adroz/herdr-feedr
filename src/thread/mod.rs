@@ -8,6 +8,7 @@
 
 pub mod cli;
 pub mod clock;
+pub mod hooks;
 pub mod resolve;
 pub mod store;
 

@@ -55,6 +55,17 @@ pub struct ThreadsConfig {
     /// Where thread files live. `FEEDR_THREADS_DIR` overrides it; the
     /// default is `<config dir>/threads`.
     pub dir: Option<PathBuf>,
+    /// `[threads.hooks]`: the Claude Code hooks (SPEC §10.5).
+    #[serde(default)]
+    pub hooks: ThreadHooksConfig,
+}
+
+/// The `[threads.hooks]` table (SPEC §10.5).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadHooksConfig {
+    /// Commands the Stop hook counts as outward actions, as word patterns
+    /// (`"git push"`). Setting it replaces the defaults.
+    pub outward_actions: Option<Vec<String>>,
 }
 
 pub fn default_config_dir() -> PathBuf {

@@ -82,6 +82,8 @@ pub struct Driver {
     herdr_log: Log,
     panes: Rc<RefCell<Option<Vec<PaneEntry>>>>,
     exited: bool,
+    /// What the threads pane's keys ran (`feedr thread pull x`, `open <url>`).
+    thread_runs: crate::tui::threads::runner::RecordingRunner,
     _dir: tempfile::TempDir,
 }
 
@@ -149,6 +151,7 @@ impl Driver {
             herdr_log,
             panes: pane_list,
             exited: false,
+            thread_runs: Default::default(),
             _dir: dir,
         };
         d.step();
@@ -167,7 +170,10 @@ impl Driver {
             d.write_thread(t);
         }
         let store = crate::thread::store::Store::new(d.threads_dir());
-        d.app.threads = Some(crate::tui::threads::ThreadsPanel::new(store));
+        d.app.threads = Some(
+            crate::tui::threads::ThreadsPanel::new(store)
+                .with_runner(Box::new(d.thread_runs.clone())),
+        );
         d.step();
         d
     }
@@ -197,7 +203,10 @@ impl Driver {
             std::fs::write(d.sidebar_state_path(), state).unwrap();
         }
         let store = crate::thread::store::Store::new(d.threads_dir());
-        d.app.threads = Some(crate::tui::threads::ThreadsPanel::new(store));
+        d.app.threads = Some(
+            crate::tui::threads::ThreadsPanel::new(store)
+                .with_runner(Box::new(d.thread_runs.clone())),
+        );
         d.app.stack = Some(crate::tui::stack::Stack::load(true, d.sidebar_state_path()));
         d.step();
         d
@@ -248,6 +257,19 @@ impl Driver {
         std::fs::create_dir_all(self.threads_dir()).unwrap();
         let lock = store.lock().unwrap();
         store.save(&lock, t).unwrap();
+    }
+
+    /// Write the facts cache, as the puller would. The pane sees it on the
+    /// next `FactsChanged`.
+    pub fn write_facts(&self, facts: &crate::thread::facts::FactsCache) {
+        std::fs::create_dir_all(self.threads_dir()).unwrap();
+        crate::thread::facts::FactsCache::update(&self.threads_dir(), |c| *c = facts.clone())
+            .unwrap();
+    }
+
+    /// What the threads pane's keys ran, in order.
+    pub fn thread_runs(&self) -> Vec<String> {
+        self.thread_runs.0.borrow().clone()
     }
 
     fn step(&mut self) {

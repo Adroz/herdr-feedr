@@ -6,16 +6,18 @@
 //! turns keys into [`ThreadAction`]s. `feedr threads` runs the sidebar loop
 //! with a panel in place of the feed; [`view`] draws it.
 
+pub mod runner;
 pub mod view;
 
 #[cfg(test)]
 mod tests;
 
 use crate::config::SidebarConfig;
+use crate::thread::facts::FactsCache;
 use crate::thread::priorities::Priorities;
 use crate::thread::resolve::{self, Context, Resolved};
 use crate::thread::store::Store;
-use crate::thread::{Claim, ClaimedState, Thread, Time};
+use crate::thread::{Claim, ClaimedState, Evidence, Thread, Time};
 use crate::tui::app::App;
 use crate::tui::AppEvent;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
@@ -110,7 +112,8 @@ pub fn built(a: ThreadAction) -> bool {
     use ThreadAction::*;
     match a {
         Up | Down | NextGroup | Open | Back | Quit => true,
-        Goto | Repull | OpenPr | Attach | Dismiss | Prompt | StartSession | Refresh => false,
+        Repull | OpenPr => true,
+        Goto | Attach | Dismiss | Prompt | StartSession | Refresh => false,
     }
 }
 
@@ -200,6 +203,9 @@ pub struct ThreadsPanel {
     pub priorities: Priorities,
     /// A watched file changed; reload before the next draw.
     dirty: bool,
+    /// The puller's facts cache, read with the threads (SPEC §10.3).
+    pub facts: FactsCache,
+    runner: Box<dyn runner::ThreadRunner>,
 }
 
 impl ThreadsPanel {
@@ -219,7 +225,16 @@ impl ThreadsPanel {
             priorities_path: None,
             priorities: Priorities::default(),
             dirty: true,
+            facts: FactsCache::default(),
+            runner: Box::new(runner::ProcessRunner),
         }
+    }
+
+    /// Run the keys' commands through `r` (tests record them).
+    #[cfg(test)]
+    pub fn with_runner(mut self, r: Box<dyn runner::ThreadRunner>) -> Self {
+        self.runner = r;
+        self
     }
 
     pub fn mark_dirty(&mut self) {
@@ -247,7 +262,17 @@ impl ThreadsPanel {
         self.error = None;
         self.skipped = skipped.len();
         self.priorities = Priorities::read_or_empty(self.priorities_path.as_deref());
-        let ctx = Context { now };
+        self.facts = match FactsCache::load(self.store.dir()) {
+            Ok(f) => f,
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                FactsCache::default()
+            }
+        };
+        let ctx = Context {
+            now,
+            facts: &self.facts,
+        };
         let mut shown: Vec<Shown> = threads
             .into_iter()
             .filter_map(|thread| {
@@ -354,6 +379,10 @@ impl ThreadsPanel {
         if !built(a) {
             return false;
         }
+        if matches!(a, ThreadAction::Repull | ThreadAction::OpenPr) {
+            self.run_on_thread(a);
+            return true;
+        }
         let rows = self.rows();
         let sel = self.selected();
         if self.card.is_some() {
@@ -408,6 +437,53 @@ impl ThreadsPanel {
     }
 }
 
+impl ThreadsPanel {
+    /// The thread a key acts on: the card's, else the one under the cursor.
+    fn target(&self) -> Option<&Shown> {
+        if self.card.is_some() {
+            return self.card_thread();
+        }
+        match self.rows().get(self.selected()?)? {
+            Row::Thread(i) => self.shown.get(*i),
+            Row::Header(_) => None,
+        }
+    }
+
+    /// `r`: `feedr thread pull <id>`. `o`: open the newest attached PR.
+    fn run_on_thread(&mut self, a: ThreadAction) {
+        let Some(s) = self.target() else { return };
+        let id = s.thread.id.clone();
+        let url = pr_url(&s.thread, &self.facts);
+        match a {
+            ThreadAction::Repull => self.runner.feedr(&["thread", "pull", &id]),
+            ThreadAction::OpenPr => {
+                if let Some(url) = url {
+                    self.runner.open_url(&url);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The URL of the thread's newest attached PR: the facts' URL when pulled,
+/// else the GitHub URL its evidence spells.
+pub fn pr_url(t: &Thread, facts: &FactsCache) -> Option<String> {
+    let ev = t
+        .evidence
+        .iter()
+        .rev()
+        .map(|a| &a.evidence)
+        .find(|e| matches!(e, Evidence::Pr { .. }))?;
+    if let Some(url) = facts.get(ev).and_then(|e| e.url.clone()) {
+        return Some(url);
+    }
+    match ev {
+        Evidence::Pr { repo, number } => Some(format!("https://github.com/{repo}/pull/{number}")),
+        _ => None,
+    }
+}
+
 fn last_at(t: &Thread) -> Option<Time> {
     t.entries().map(|s| s.at).max()
 }
@@ -433,13 +509,20 @@ pub fn run(feed_path: PathBuf, cfg: SidebarConfig) -> anyhow::Result<()> {
     }
     let store = Store::from_env();
     let (tx, rx) = std::sync::mpsc::channel::<AppEvent>();
+    let is_facts = |p: &std::path::Path| {
+        p.file_name()
+            .is_some_and(|n| n == crate::thread::facts::FILE)
+    };
     let _watcher = crate::tui::watch::spawn_dir(
         store.dir(),
-        |p| p.extension().is_some_and(|e| e == "json"),
+        move |p| p.extension().is_some_and(|e| e == "json") && !is_facts(p),
         || AppEvent::ThreadsChanged,
         tx.clone(),
     )
     .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", store.dir().display()))?;
+    let _facts_watcher =
+        crate::tui::watch::spawn_dir(store.dir(), is_facts, || AppEvent::FactsChanged, tx.clone())
+            .map_err(|e| anyhow::anyhow!("cannot watch {}: {e}", store.dir().display()))?;
     crate::tui::socket::spawn_event_thread(crate::tui::socket::socket_path_from_env(), tx);
     let mut app = App::new(
         feed_path,

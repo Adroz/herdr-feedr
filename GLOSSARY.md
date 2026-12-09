@@ -50,6 +50,16 @@ A thread whose gate passed and whose finish the human confirmed. Final.
 **Stale**:
 A flag on a thread whose report the facts disagree with, such as "agent working" with no live session. It never changes the state.
 
+**Facts**:
+What the puller last fetched about a thread's evidence, such as a PR's CI result or review decision. Kept in a cache apart from the threads; agents never write facts.
+_Avoid_: Status (that is a report's word)
+
+**Puller**:
+The background loop that fetches facts from GitHub (later CI and the ticket board) into the facts cache.
+
+**Unverified**:
+A thread with no evidence facts can check (no PR, ticket or deploy), so nothing checks its reports.
+
 **Gate**:
 The checks a ready-to-close thread passes before it can be done: a fresh-eyes review and a verify run, in fresh sessions.
 

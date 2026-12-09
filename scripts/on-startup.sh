@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# herdr-plugin.toml's `[[startup]]` hook: bring the sidebars back after a herdr restart.
+# herdr-plugin.toml's `[[startup]]` hook: start the facts puller, then bring the sidebars
+# back after a herdr restart.
+#
+# The puller (`feedr thread puller`, SPEC §10.3) runs in the background, detached from this
+# hook, and pulls GitHub every 2 minutes. Only one runs at a time: a second exits at once, so
+# starting one on every herdr start is safe.
 #
 # herdr's session file records a plugin pane as only its cwd and label, not its command,
 # so a restored session reopens every sidebar pane as a bare shell in the plugin root.
@@ -14,5 +19,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 feedr_bin="${FEEDR_BIN_PATH:-$script_dir/../target/release/feedr}"
+
+nohup "$feedr_bin" thread puller </dev/null >/dev/null 2>&1 &
 
 exec "$feedr_bin" revive-sidebars --wait 20

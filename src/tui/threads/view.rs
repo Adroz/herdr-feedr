@@ -2,6 +2,7 @@
 //! recall card in its place.
 
 use super::{hints, Group, Row, Shown, ThreadsPanel};
+use crate::thread::facts::Mark;
 use crate::thread::resolve::Reason;
 use crate::thread::{ClaimedState, Evidence, Time};
 use crate::tui::app::App;
@@ -59,8 +60,17 @@ fn reason_text(r: Reason) -> &'static str {
 
 /// The row's short reason, and whether it is a stale warning: the first
 /// stale flag's why, else the forced-state reasons, else what the newest
-/// report says the thread waits on.
-pub fn reason(s: &Shown) -> (String, bool) {
+/// report says the thread waits on. Once there are facts (the puller has
+/// run), a thread they can't check reads `unverified · ` before that.
+pub fn reason(s: &Shown, have_facts: bool) -> (String, bool) {
+    let (text, stale) = said(s);
+    if have_facts && !stale && s.resolved.reasons.is_empty() && s.resolved.unverified {
+        return (format!("unverified · {text}"), false);
+    }
+    (text, stale)
+}
+
+fn said(s: &Shown) -> (String, bool) {
     if let Some(st) = s.resolved.stale.first() {
         return (st.why.clone(), true);
     }
@@ -140,13 +150,24 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
         &format!(" · {working} working"),
         w.saturating_sub(head.width()),
     );
-    let top = Line::from(vec![
+    let mut top = Line::from(vec![
         Span::styled(
             head,
             Style::new().fg(theme::RED).add_modifier(Modifier::BOLD),
         ),
         Span::styled(rest, dim()),
     ]);
+    // How old the facts are; yellow when the newest pull failed.
+    if let Some(at) = panel.facts.fetched_at() {
+        let room = w.saturating_sub(top.width());
+        let st = if panel.facts.failing() {
+            stale_style()
+        } else {
+            dim()
+        };
+        let text = ellipsize(&format!(" · facts {}", age(now, at)), room);
+        top.push_span(Span::styled(text, st));
+    }
     let mut lines = vec![top, Line::raw("")];
     if let Some(e) = &panel.error {
         lines.push(Line::styled(ellipsize(e, w), Style::new().fg(theme::RED)));
@@ -196,7 +217,7 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
                     stripe.clone(),
                     Span::styled(ellipsize(&s.thread.goal, w.saturating_sub(1)), title_style),
                 ]));
-                let (why, stale) = reason(s);
+                let (why, stale) = reason(s, panel.facts.fetched_at().is_some());
                 let when = s.claim.as_ref().map(|c| age(now, c.at)).unwrap_or_default();
                 let room = w.saturating_sub(1);
                 let why = ellipsize(&why, room.saturating_sub(when.width() + 1));
@@ -293,6 +314,40 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
         };
         let text = format!("{when} by {}", c.by);
         l.push(plain(ellipsize(&text, w)));
+    }
+    let facts = crate::thread::facts::lines(&s.thread, &panel.facts);
+    if s.resolved.unverified || !facts.is_empty() {
+        let fetched = crate::thread::facts::checkable(&s.thread)
+            .filter_map(|ev| panel.facts.get(ev).map(|e| e.fetched_at))
+            .max();
+        let head = match fetched {
+            Some(at) => match age(now, at) {
+                a if a == "now" => "Facts · just now".to_string(),
+                a => format!("Facts · {a} old"),
+            },
+            None => "Facts".to_string(),
+        };
+        l.push(label(&head));
+        if s.resolved.unverified {
+            l.push(Line::from(vec![
+                Span::styled("· ", dim()),
+                Span::styled(
+                    ellipsize("unverified: no evidence", w.saturating_sub(2)),
+                    theme::normal_text(),
+                ),
+            ]));
+        }
+        for (mark, text) in facts {
+            let colour = match mark {
+                Mark::Good => theme::GREEN,
+                Mark::Bad => theme::RED,
+                Mark::Neutral => theme::OVERLAY1,
+            };
+            l.push(Line::from(vec![
+                Span::styled(format!("{} ", mark.glyph()), Style::new().fg(colour)),
+                Span::styled(ellipsize(&text, w.saturating_sub(2)), theme::normal_text()),
+            ]));
+        }
     }
     let sessions: Vec<String> = s
         .thread

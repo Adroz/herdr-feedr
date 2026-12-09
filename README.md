@@ -96,9 +96,24 @@ or run `feedr threads` in any pane. Each thread takes two lines: its goal, then 
 | `Tab` | Jump to the next group |
 | `Enter` | On a group header: open or close the group. On a thread: open its recall card |
 | `Esc` | Leave the recall card |
+| `r` | Re-pull the thread's PRs from GitHub now (`feedr thread pull <id>`) |
+| `o` | Open the thread's PR in the browser |
 | `q` | Quit |
 
-The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report and sessions. The rest of the key map (`g`, `r`, `o`, `a`, `d`, `p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread changes.
+The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report, its pulled facts and sessions. The rest of the key map (`g`, `a`, `d`, `p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread or the facts change.
+
+### GitHub facts
+
+The plugin's startup hook runs a puller in the background (`feedr thread puller`, one at a time) that searches your open PRs with `gh` every 2 minutes. Facts that need you (red CI, changes requested, a merge conflict) put a thread in Needs you whatever its report says, and a report the facts disagree with is flagged stale in yellow. It needs `gh` signed in. To scope the search, or when your repo marks review and conflict state with labels rather than GitHub's own fields, add to `config.toml`:
+
+```toml
+[threads.github]
+search = "org:your-org"            # added to "is:pr is:open author:@me"
+
+[threads.github.labels]            # label → fact, matched ignoring case
+"your changes label" = "changes-requested"
+"your conflict label" = "conflicted"
+```
 
 ## Teach your agent
 

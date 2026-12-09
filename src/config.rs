@@ -61,10 +61,35 @@ pub struct ThreadsConfig {
     /// `[threads.hooks]`: the Claude Code hooks (SPEC §10.5).
     #[serde(default)]
     pub hooks: ThreadHooksConfig,
+    /// `[threads.github]`: the GitHub facts source (SPEC §10.3).
+    #[serde(default)]
+    pub github: ThreadGithubConfig,
     /// Where the threads panel goes: `"pane"` (its own pane, `feedr
     /// threads`) or `"stacked"` (above the feed in the feed sidebar).
     /// Read through [`ThreadsConfig::placement`] (SPEC §10.13).
     pub placement: Option<String>,
+}
+
+/// The `[threads.github]` table (SPEC §10.3).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ThreadGithubConfig {
+    /// Search terms added to `is:pr is:open author:@me`, such as
+    /// `org:<work org>`.
+    pub search: Option<String>,
+    /// Labels that stand for a fact, for repos whose review decision or
+    /// merge state GitHub leaves empty: label name → `ci-red`,
+    /// `changes-requested` or `conflicted`. Matched ignoring case.
+    #[serde(default)]
+    pub labels: std::collections::BTreeMap<String, LabelFact>,
+}
+
+/// A fact a label can stand for (`[threads.github.labels]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LabelFact {
+    CiRed,
+    ChangesRequested,
+    Conflicted,
 }
 
 /// Where the threads panel goes (SPEC §10.13).
@@ -335,6 +360,23 @@ mod tests {
         );
         std::fs::write(dir.path().join("config.toml"), "[threads]\ndir = \"\"\n").unwrap();
         assert_eq!(load_threads_config(dir.path()).dir, None);
+    }
+
+    #[test]
+    fn the_github_table_maps_labels_to_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[threads.github]\nsearch = \"org:acme\"\n\
+             [threads.github.labels]\n\"needs work\" = \"changes-requested\"\n\
+             \"merge conflict\" = \"conflicted\"\n\"build broke\" = \"ci-red\"\n",
+        )
+        .unwrap();
+        let g = load_threads_config(dir.path()).github;
+        assert_eq!(g.search.as_deref(), Some("org:acme"));
+        assert_eq!(g.labels["needs work"], LabelFact::ChangesRequested);
+        assert_eq!(g.labels["merge conflict"], LabelFact::Conflicted);
+        assert_eq!(g.labels["build broke"], LabelFact::CiRed);
     }
 
     #[test]

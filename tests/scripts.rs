@@ -244,3 +244,27 @@ fn reload_feedr_replaces_each_sidebar_in_place() {
         ]
     );
 }
+
+#[test]
+fn on_startup_starts_the_puller_in_the_background_then_revives_sidebars() {
+    let home = tempfile::tempdir().unwrap();
+    let herdr = FakeHerdrBin::new(home.path(), &[]);
+    let socket = FakeHerdrSocket::start();
+    let bin_dir = home.path().join("feedr-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let feedr = FakeHerdrBin::new(&bin_dir, &[]);
+
+    script("on-startup.sh", home.path(), &herdr, &socket)
+        .env("FEEDR_BIN_PATH", &feedr.path)
+        .assert()
+        .success();
+
+    // The puller is backgrounded, so it may log after the script exits.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while feedr.calls().len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut calls = feedr.calls();
+    calls.sort();
+    assert_eq!(calls, ["revive-sidebars --wait 20", "thread puller"]);
+}

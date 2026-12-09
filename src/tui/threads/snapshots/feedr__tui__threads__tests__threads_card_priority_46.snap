@@ -1,5 +1,6 @@
 ---
 source: src/tui/threads/tests.rs
+assertion_line: 567
 expression: "d.screen().join(\"\\n\")"
 ---
 ← Esc back
@@ -12,3 +13,7 @@ Priority
 ship-v2 — Ship v2 of the importer
 Last report
 30m ago by claude:0198f3ab
+Facts
+· unverified: no evidence
+
+r re-pull · o open PR

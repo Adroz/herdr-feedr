@@ -3,8 +3,9 @@
 
 use super::{hints, Group, Row, Shown, ThreadsPanel};
 use crate::thread::facts::Mark;
+use crate::thread::gate;
 use crate::thread::resolve::Reason;
-use crate::thread::{ClaimedState, Evidence, Time};
+use crate::thread::{ClaimedState, Evidence, GateOutcome, Time};
 use crate::tui::app::App;
 use crate::tui::theme;
 use crate::tui::view::ellipsize;
@@ -63,6 +64,17 @@ fn reason_text(r: Reason) -> &'static str {
 /// report says the thread waits on. Once there are facts (the puller has
 /// run), a thread they can't check reads `unverified · ` before that.
 pub fn reason(s: &Shown, have_facts: bool) -> (String, bool) {
+    // While a gate check runs, the row says so (yellow if stale; the card
+    // says why).
+    if s.resolved.state == ClaimedState::ReadyToClose
+        && s.resolved.reasons.is_empty()
+        && gate::current(&s.thread).is_some_and(|g| g.status == gate::Status::Gating)
+    {
+        return (
+            "ready to close · gating".into(),
+            !s.resolved.stale.is_empty(),
+        );
+    }
     let (text, stale) = said(s);
     if have_facts && !stale && s.resolved.reasons.is_empty() && s.resolved.unverified {
         return (format!("unverified · {text}"), false);
@@ -75,7 +87,15 @@ fn said(s: &Shown) -> (String, bool) {
         return (st.why.clone(), true);
     }
     if !s.resolved.reasons.is_empty() {
-        let parts: Vec<&str> = s.resolved.reasons.iter().map(|r| reason_text(*r)).collect();
+        let parts: Vec<String> = s
+            .resolved
+            .reasons
+            .iter()
+            .map(|r| match (r, blocked_because(&s.thread)) {
+                (Reason::GateBlocked, Some(why)) => format!("gate blocked: {why}"),
+                _ => reason_text(*r).to_string(),
+            })
+            .collect();
         return (parts.join(" · "), false);
     }
     let claim = s.claim.as_ref();
@@ -94,6 +114,63 @@ fn said(s: &Shown) -> (String, bool) {
         .to_string()
     });
     (text, false)
+}
+
+/// Why the current gate round is blocked, from its first blocked check.
+fn blocked_because(t: &crate::thread::Thread) -> Option<String> {
+    gate::current(t)?
+        .checks
+        .into_iter()
+        .find(|c| c.outcome == GateOutcome::Blocked)?
+        .reason
+}
+
+/// The card's gate section: the newest round's status and age, then each
+/// check with its report path or reason.
+fn gate_lines(t: &crate::thread::Thread, w: usize, now: Time, l: &mut Vec<Line<'static>>) {
+    let Some(g) = gate::latest(t) else {
+        return;
+    };
+    let status = match g.status {
+        gate::Status::Failed if g.failed_rounds >= 2 => "failed twice".to_string(),
+        s => s.as_str().to_string(),
+    };
+    let when = match age(now, g.at) {
+        a if a == "now" => "just now".to_string(),
+        a => format!("{a} ago"),
+    };
+    let mut head = format!("Gate · {status} · {when}");
+    if !g.current {
+        head.push_str(" · before the newest report");
+    }
+    for x in wrap(&head, w) {
+        l.push(Line::styled(x, dim()));
+    }
+    for c in &g.checks {
+        let (mark, colour) = match c.outcome {
+            GateOutcome::Pass => (Mark::Good, theme::GREEN),
+            GateOutcome::Fail | GateOutcome::Blocked => (Mark::Bad, theme::RED),
+            GateOutcome::Running => (Mark::Neutral, theme::OVERLAY1),
+        };
+        let what = gate::check_text(
+            c.check,
+            c.outcome,
+            c.sha.as_deref(),
+            c.diff_hash.as_deref(),
+            None,
+            None,
+        );
+        l.push(Line::from(vec![
+            Span::styled(format!("{} ", mark.glyph()), Style::new().fg(colour)),
+            Span::styled(ellipsize(&what, w.saturating_sub(2)), theme::normal_text()),
+        ]));
+        for note in c.reason.iter().chain(&c.report) {
+            l.push(Line::styled(
+                format!("  {}", ellipsize(note, w.saturating_sub(2))),
+                theme::normal_text(),
+            ));
+        }
+    }
 }
 
 /// Split `s` into lines of at most `w` cells, at spaces. A word wider than
@@ -350,6 +427,7 @@ fn card_lines(panel: &ThreadsPanel, w: usize, now: Time) -> Vec<Line<'static>> {
             ]));
         }
     }
+    gate_lines(&s.thread, w, now, &mut l);
     let sessions: Vec<String> = s
         .thread
         .evidence

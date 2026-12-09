@@ -9,6 +9,7 @@
 pub mod cli;
 pub mod clock;
 pub mod facts;
+pub mod gate;
 pub mod goto;
 pub mod hooks;
 pub mod live;
@@ -214,6 +215,8 @@ pub enum GateCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum GateOutcome {
+    /// The check has started and not finished yet.
+    Running,
     Pass,
     Fail,
     Blocked,

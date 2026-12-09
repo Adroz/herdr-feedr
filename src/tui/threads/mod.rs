@@ -10,6 +10,8 @@ pub mod runner;
 pub mod view;
 
 #[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::config::SidebarConfig;

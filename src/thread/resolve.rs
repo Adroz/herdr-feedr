@@ -8,6 +8,7 @@
 //! [`RULES`], and its fields to [`Context`].
 
 use super::facts::{self, CiStatus, Fact, FactsCache, PrState, ReviewDecision};
+use super::gate;
 use super::live::{self, Live};
 use super::{ClaimedState, Entry, Evidence, LogEntry, Thread, Time};
 use serde::Serialize;
@@ -27,7 +28,6 @@ pub struct Context<'a> {
 pub const QUIET_WORKING_DAYS: i64 = 3;
 
 /// Why a state was forced to waiting on me (SPEC §10.3).
-#[allow(dead_code)] // the gate reasons land with their rules
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
@@ -40,7 +40,6 @@ pub enum Reason {
 }
 
 /// The five stale rules, numbered as in the spec (SPEC §10.3).
-#[allow(dead_code)] // GateOutdated lands with its rule
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StaleRule {
@@ -74,21 +73,23 @@ pub struct Resolved {
     pub unverified: bool,
 }
 
-enum Flow {
+pub(super) enum Flow {
     Continue,
     Stop,
 }
 
-type Rule = fn(&Thread, &Context, &mut Resolved) -> Flow;
+pub(super) type Rule = fn(&Thread, &Context, &mut Resolved) -> Flow;
 
 /// The rules, in the spec's order.
 const RULES: &[Rule] = &[
     final_states,
     forced_by_facts,
+    gate::forced_by_gate,
     no_live_session,
     ready_but_unfinished,
     others_quiet,
     unknown_pr,
+    gate::gate_outdated,
 ];
 
 pub fn resolve(thread: &Thread, ctx: &Context) -> Resolved {

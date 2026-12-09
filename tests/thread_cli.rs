@@ -470,7 +470,6 @@ fn verbs_not_built_yet_say_so() {
     let home = tempfile::tempdir().unwrap();
     for args in [
         vec!["attach", "x", "pr:acme/widgets#1"],
-        vec!["confirm", "x"],
         vec!["watch"],
         vec!["list", "--archived"],
     ] {

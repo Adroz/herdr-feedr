@@ -59,18 +59,13 @@ fn gh_graphql(query: &str, vars: &[Var]) -> Result<Value> {
     }
 }
 
-fn github_config() -> ThreadGithubConfig {
-    config::load_threads_config(&config::default_config_dir()).github
-}
-
 /// One full GitHub pull: search my open PRs and replace GitHub's entries.
 /// A failed pull keeps the old entries and records the error.
-pub fn pull_github(store: &Store, now: Time) -> Result<usize> {
-    let cfg = github_config();
+pub fn pull_github(store: &Store, cfg: &ThreadGithubConfig, now: Time) -> Result<usize> {
     let terms = github::search_terms(cfg.search.as_deref());
     let found = gh_graphql(&github::search_query(), &[Var::Str("q".into(), terms)])
         .and_then(|resp| github::search_facts(&resp, now, &cfg.labels))
-        .and_then(|found| with_held_prs(store, found, now, &cfg));
+        .and_then(|found| with_held_prs(store, found, now, cfg));
     match found {
         Ok(entries) => {
             let n = entries.len();
@@ -146,6 +141,7 @@ pub struct Pulled {
 /// merge only their entries. Every source is tried; a source without
 /// config or a token is skipped. Fails with every failing source's error.
 pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<Pulled> {
+    let cfg = config::load_threads_config(&config::default_config_dir());
     if store.is_archived(id) {
         bail!("thread {id} is archived; archived threads are not pulled");
     }
@@ -175,9 +171,9 @@ pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<Pulled> {
     };
     let out = Pulled {
         held: held.len(),
-        prs: count(pull_prs(store, &prs, now)),
-        tickets: count(tickets::pull_cards(store, &cards, now)),
-        deploys: count(pull_deploys(store, &deploys, now)),
+        prs: count(pull_prs(store, &prs, &cfg.github, now)),
+        tickets: count(tickets::pull_cards(store, &cards, &cfg.tickets, now)),
+        deploys: count(pull_deploys(store, &deploys, &cfg.ci, now)),
     };
     if errors.is_empty() {
         Ok(out)
@@ -187,11 +183,15 @@ pub fn pull_thread(store: &Store, id: &str, now: Time) -> Result<Pulled> {
 }
 
 /// Look these PRs up by number and merge their entries.
-fn pull_prs(store: &Store, prs: &[(&str, u64)], now: Time) -> Result<usize> {
+fn pull_prs(
+    store: &Store,
+    prs: &[(&str, u64)],
+    cfg: &ThreadGithubConfig,
+    now: Time,
+) -> Result<usize> {
     if prs.is_empty() {
         return Ok(0);
     }
-    let cfg = github_config();
     let (query, vars) = github::prs_query(prs);
     let entries = github::prs_facts(&gh_graphql(&query, &vars)?, now, &cfg.labels)?;
     let n = entries.len();
@@ -201,11 +201,15 @@ fn pull_prs(store: &Store, prs: &[(&str, u64)], now: Time) -> Result<usize> {
 
 /// Fetch these deploys by number and merge their entries. Without CI
 /// config or a token nothing is fetched.
-fn pull_deploys(store: &Store, deploys: &[(&str, &str)], now: Time) -> Result<usize> {
+fn pull_deploys(
+    store: &Store,
+    deploys: &[(&str, &str)],
+    cfg: &ThreadCiConfig,
+    now: Time,
+) -> Result<usize> {
     if deploys.is_empty() {
         return Ok(0);
     }
-    let cfg = config::load_threads_config(&config::default_config_dir()).ci;
     let (Some(api), Some(service)) = (cfg.api.as_deref(), cfg.token_service.as_deref()) else {
         return Ok(0);
     };
@@ -217,7 +221,7 @@ fn pull_deploys(store: &Store, deploys: &[(&str, &str)], now: Time) -> Result<us
     for (pipeline, build) in deploys {
         let url = format!("{api}/pipelines/{pipeline}/builds/{build}");
         if let Some(resp) = ci_get(&url, &token)? {
-            entries.push(ci::build_facts(pipeline, &resp, &cfg, now)?);
+            entries.push(ci::build_facts(pipeline, &resp, cfg, now)?);
         }
     }
     let n = entries.len();
@@ -242,8 +246,7 @@ fn ci_get(url: &str, token: &str) -> Result<Option<Value>> {
 /// and replace CI's entries and PR links. Without config or a token the
 /// source is unverified: nothing is fetched and its evidence reads unverified.
 /// A failed pull keeps the old entries and records the error.
-pub fn pull_ci(store: &Store, now: Time) -> Result<()> {
-    let cfg = config::load_threads_config(&config::default_config_dir()).ci;
+pub fn pull_ci(store: &Store, cfg: &ThreadCiConfig, now: Time) -> Result<()> {
     let (Some(api), Some(service)) = (cfg.api.as_deref(), cfg.token_service.as_deref()) else {
         return FactsCache::update(store.dir(), |c| {
             c.source_unverified(ci::SOURCE, "CI not configured".into())
@@ -254,7 +257,7 @@ pub fn pull_ci(store: &Store, now: Time) -> Result<()> {
             c.source_unverified(ci::SOURCE, "no CI token".into())
         });
     };
-    match fetch_ci(store, api.trim_end_matches('/'), &token, &cfg, now) {
+    match fetch_ci(store, api.trim_end_matches('/'), &token, cfg, now) {
         Ok(found) => FactsCache::update(store.dir(), |c| {
             c.replace_source(ci::SOURCE, found.deploys, now);
             c.replace_created_prs(ci::SOURCE, found.created_prs);
@@ -335,15 +338,17 @@ pub fn run(store: &Store, once: bool) -> Result<()> {
     let mut next_ci = Instant::now();
     loop {
         archive_old_or_warn(store, clock::now()?);
+        // One read of config.toml per turn, shared by every source.
+        let cfg = config::load_threads_config(&config::default_config_dir());
         // CI first, so GitHub looks up the PRs CI just linked to me.
         let mut ci = Ok(());
         if Instant::now() >= next_ci {
             next_ci = Instant::now() + CI_EVERY;
-            ci = pull_ci(store, clock::now()?);
+            ci = pull_ci(store, &cfg.ci, clock::now()?);
         }
-        let github = pull_github(store, clock::now()?).map(|_| ());
+        let github = pull_github(store, &cfg.github, clock::now()?).map(|_| ());
         // A card the board refuses doesn't fail the pull (SPEC §10.8).
-        if let Err(e) = tickets::pull(store, clock::now()?) {
+        if let Err(e) = tickets::pull(store, &cfg.tickets, clock::now()?) {
             eprintln!("feedr: puller: {e:#}");
         }
         let errors: Vec<String> = [ci.err(), github.err()]

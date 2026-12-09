@@ -4,7 +4,7 @@
 //! the keychain and runs `curl`.
 
 use super::rest;
-use crate::config::{self, ThreadTicketsConfig};
+use crate::config::ThreadTicketsConfig;
 use crate::thread::facts::{Fact, FactEntry, FactsCache};
 use crate::thread::store::Store;
 use crate::thread::{Evidence, Time};
@@ -21,9 +21,8 @@ const STORY_FIELDS: &str = "resource_subtype,created_at,created_by.gid,created_b
 /// One full pull: fetch each live thread's cards and replace the source's
 /// entries. A card that fails is left out and its error recorded; the
 /// cards that worked are still written.
-pub fn pull(store: &Store, now: Time) -> Result<usize> {
-    let cfg = config::load_threads_config(&config::default_config_dir()).tickets;
-    let token = match token(&cfg) {
+pub fn pull(store: &Store, cfg: &ThreadTicketsConfig, now: Time) -> Result<usize> {
+    let token = match token(cfg) {
         Ok(t) => t,
         Err(why) => {
             return FactsCache::update(store.dir(), |c| c.source_unverified(SOURCE, why.into()))
@@ -31,7 +30,7 @@ pub fn pull(store: &Store, now: Time) -> Result<usize> {
         }
     };
     let ids = held_ids(store)?;
-    let (entries, failed) = fetch_cards(&cfg, &token, &ids, now);
+    let (entries, failed) = fetch_cards(cfg, &token, &ids, now);
     let n = entries.len();
     FactsCache::update(store.dir(), |c| {
         c.replace_source(SOURCE, entries, now);
@@ -48,15 +47,19 @@ pub fn pull(store: &Store, now: Time) -> Result<usize> {
 /// Re-pull these cards only (`feedr thread pull`), merging their entries.
 /// Returns how many the board answered for; without config or a token,
 /// nothing is fetched and that is 0.
-pub fn pull_cards(store: &Store, ids: &[String], now: Time) -> Result<usize> {
+pub fn pull_cards(
+    store: &Store,
+    ids: &[String],
+    cfg: &ThreadTicketsConfig,
+    now: Time,
+) -> Result<usize> {
     if ids.is_empty() {
         return Ok(0);
     }
-    let cfg = config::load_threads_config(&config::default_config_dir()).tickets;
-    let Ok(token) = token(&cfg) else {
+    let Ok(token) = token(cfg) else {
         return Ok(0);
     };
-    let (entries, failed) = fetch_cards(&cfg, &token, ids, now);
+    let (entries, failed) = fetch_cards(cfg, &token, ids, now);
     let n = entries.len();
     FactsCache::update(store.dir(), |c| c.merge(entries))?;
     match failed.first() {

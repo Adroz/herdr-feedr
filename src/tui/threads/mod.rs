@@ -332,7 +332,8 @@ impl ThreadsPanel {
     /// card shows or the cursor is on. A failure is left in `notice`.
     pub fn goto(&mut self, herdr: &mut dyn Herdr) {
         let Some(s) = self.target() else { return };
-        self.notice = crate::thread::goto::goto(&s.thread, &self.live, herdr)
+        let live = self.live_known.then_some(&self.live);
+        self.notice = crate::thread::goto::goto(&s.thread, live, herdr)
             .err()
             .map(|e| format!("{e:#}"));
     }

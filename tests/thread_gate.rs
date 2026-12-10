@@ -91,21 +91,61 @@ fn ready_pr_thread(home: &Path) -> String {
     id
 }
 
+/// Why stale rule 5 holds for the thread, if it does.
+fn gate_outdated(home: &Path, id: &str) -> Option<String> {
+    let t = show(home, id);
+    t["stale"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["rule"] == "gate-outdated")
+        .map(|s| s["why"].as_str().unwrap().to_string())
+}
+
+/// Seed PR #12 as open, with head `sha`.
 fn seed_head(home: &Path, sha: &str) {
+    seed_prs(home, &[("pr:acme/widgets#12", "open", sha)]);
+}
+
+/// Seed each `(evidence, state, head)` PR's state and head commit.
+fn seed_prs(home: &Path, prs: &[(&str, &str, &str)]) {
     let dir = common::config_dir(home).join("threads");
     std::fs::create_dir_all(&dir).unwrap();
+    let entries: serde_json::Map<String, Value> = prs
+        .iter()
+        .map(|(ev, state, sha)| {
+            let entry = json!({
+                "source": "github",
+                "fetched_at": "2026-12-09T09:58:00+11:00",
+                "facts": [
+                    {"fact": "pr", "state": state, "draft": false},
+                    {"fact": "head", "sha": sha},
+                ],
+            });
+            (ev.to_string(), entry)
+        })
+        .collect();
     let cache = json!({
         "sources": {"github": {"fetched_at": "2026-12-09T09:58:00+11:00"}},
-        "entries": {"pr:acme/widgets#12": {
-            "source": "github",
-            "fetched_at": "2026-12-09T09:58:00+11:00",
-            "facts": [
-                {"fact": "pr", "state": "merged", "draft": false},
-                {"fact": "head", "sha": sha},
-            ],
-        }},
+        "entries": entries,
     });
     std::fs::write(dir.join("facts.cache.json"), cache.to_string()).unwrap();
+}
+
+/// A thread with PRs #12 and #13, claiming ready to close.
+fn ready_two_pr_thread(home: &Path) -> String {
+    let id = start(
+        home,
+        &[
+            "Add retry",
+            "--evidence",
+            "pr:acme/widgets#12",
+            "--evidence",
+            "pr:acme/widgets#13",
+        ],
+    );
+    report(home, &id, "ready-to-close");
+    id
 }
 
 #[test]
@@ -326,16 +366,14 @@ fn a_new_head_commit_makes_a_passed_gate_stale() {
 
     // The head the gate checked (GitHub gives the full SHA): not stale.
     seed_head(home.path(), "abc1234def567");
-    let t = show(home.path(), &id);
-    assert_eq!(t["stale"], json!([]), "{t}");
+    assert_eq!(gate_outdated(home.path(), &id), None);
 
     seed_head(home.path(), "fed9876abc");
     let t = show(home.path(), &id);
     assert_eq!(t["state"], "ready-to-close");
-    assert_eq!(t["stale"][0]["rule"], "gate-outdated", "{t}");
     assert_eq!(
-        t["stale"][0]["why"],
-        "gate passed on abc1234, head now fed9876"
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on abc1234, head now fed9876")
     );
 }
 
@@ -368,6 +406,104 @@ fn a_changed_diff_hash_makes_a_passed_check_stale() {
     assert_eq!(show(home.path(), &id)["stale"], json!([]));
 }
 
+#[test]
+fn a_thread_with_only_merged_prs_can_be_done_on_a_gate_on_the_merge_commit() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_two_pr_thread(home.path());
+    seed_prs(
+        home.path(),
+        &[
+            ("pr:acme/widgets#12", "merged", "aaaa1111"),
+            ("pr:acme/widgets#13", "merged", "bbbb2222"),
+        ],
+    );
+    pass(home.path(), &id, "fresh-eyes", "cccc3333");
+    pass(home.path(), &id, "verify", "cccc3333");
+    assert_eq!(show(home.path(), &id)["stale"], json!([]));
+    confirm(home.path(), &id);
+    ok(me(home.path()).args(["done", &id]));
+    assert_eq!(show(home.path(), &id)["state"], "done");
+}
+
+#[test]
+fn a_gate_on_one_open_head_is_outdated_while_another_pr_is_open() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_two_pr_thread(home.path());
+    seed_prs(
+        home.path(),
+        &[
+            ("pr:acme/widgets#12", "open", "aaaa1111"),
+            ("pr:acme/widgets#13", "open", "bbbb2222"),
+        ],
+    );
+    pass(home.path(), &id, "verify", "aaaa1111");
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on aaaa111, head now bbbb222")
+    );
+}
+
+#[test]
+fn a_merged_prs_head_does_not_outdate_a_gate_on_the_open_prs_head() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_two_pr_thread(home.path());
+    seed_prs(
+        home.path(),
+        &[
+            ("pr:acme/widgets#12", "merged", "aaaa1111"),
+            ("pr:acme/widgets#13", "open", "bbbb2222"),
+        ],
+    );
+    pass(home.path(), &id, "verify", "bbbb2222");
+    assert_eq!(gate_outdated(home.path(), &id), None);
+    pass(home.path(), &id, "verify", "aaaa1111");
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on aaaa111, head now bbbb222")
+    );
+}
+
+/// A PR whose state the puller didn't record counts as open: settling it
+/// takes a `merged` or `closed` fact.
+#[test]
+fn a_pr_with_no_state_fact_still_outdates_a_gate() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    let dir = common::config_dir(home.path()).join("threads");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = json!({
+        "sources": {"github": {"fetched_at": NOW}},
+        "entries": {"pr:acme/widgets#12": {
+            "source": "github", "fetched_at": NOW,
+            "facts": [{"fact": "head", "sha": "fed9876abc"}],
+        }},
+    });
+    std::fs::write(dir.join("facts.cache.json"), cache.to_string()).unwrap();
+    pass(home.path(), &id, "verify", "abc1234");
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on abc1234, head now fed9876")
+    );
+}
+
+#[test]
+fn a_gate_on_a_diff_hash_is_outdated_while_a_pr_is_open() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    seed_head(home.path(), "abc1234def");
+    gate(
+        home.path(),
+        &id,
+        "verify",
+        "pass",
+        &["--diff-hash", "d1ff2222", "--report", "/r/v.md"],
+    );
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on diff d1ff222, head now abc1234")
+    );
+}
+
 fn confirm(home: &Path, id: &str) {
     ok(me(home).args(["confirm", id]));
 }
@@ -381,10 +517,70 @@ fn done_fails(home: &Path, id: &str, complaint: &str) {
     assert_ne!(show(home, id)["state"], "done");
 }
 
+fn confirm_fails(home: &Path, id: &str, complaint: &str) {
+    me(home)
+        .args(["confirm", id])
+        .assert()
+        .failure()
+        .stderr(contains(complaint));
+    let log = show(home, id)["log"].as_array().unwrap().clone();
+    assert!(log.iter().all(|e| e["kind"] != "confirm"), "{log:?}");
+}
+
+#[test]
+fn confirm_refuses_until_the_current_round_passed_as_done_needs() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    confirm_fails(home.path(), &id, "no passed gate");
+
+    gate(home.path(), &id, "verify", "running", &["--sha", "abc1234"]);
+    confirm_fails(home.path(), &id, "gate is gating");
+
+    fail(home.path(), &id, "verify");
+    confirm_fails(home.path(), &id, "gate failed");
+
+    report(home.path(), &id, "ready-to-close");
+    pass(home.path(), &id, "verify", "abc1234");
+    seed_head(home.path(), "fed9876abc");
+    confirm_fails(home.path(), &id, "gate passed on abc1234, head now fed9876");
+
+    seed_head(home.path(), "abc1234def");
+    confirm(home.path(), &id);
+}
+
+#[test]
+fn done_dry_run_says_whether_done_would_succeed_and_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    me(home.path())
+        .args(["done", "--dry-run", &id])
+        .assert()
+        .failure()
+        .stderr(contains("no passed gate"));
+    pass(home.path(), &id, "verify", "abc1234");
+    me(home.path())
+        .args(["done", "--dry-run", &id])
+        .assert()
+        .failure()
+        .stderr(contains("not confirmed"));
+    confirm(home.path(), &id);
+    seed_open_pr(home.path(), &[json!({"fact": "ci", "status": "red"})]);
+    me(home.path())
+        .args(["done", "--dry-run", &id])
+        .assert()
+        .failure()
+        .stderr(contains("CI red"));
+    ok(me(home.path()).args(["done", "--dry-run", "--force", &id]));
+    assert_eq!(show(home.path(), &id)["claimed_state"], "ready-to-close");
+    ok(me(home.path()).args(["done", "--force", &id]));
+    assert_eq!(show(home.path(), &id)["state"], "done");
+}
+
 #[test]
 fn confirm_logs_my_confirm() {
     let home = tempfile::tempdir().unwrap();
     let id = ready_pr_thread(home.path());
+    pass(home.path(), &id, "verify", "abc1234");
     confirm(home.path(), &id);
     let t = show(home.path(), &id);
     let last = t["log"].as_array().unwrap().last().unwrap().clone();
@@ -397,6 +593,7 @@ fn confirm_logs_my_confirm() {
 fn the_working_session_cannot_confirm_its_own_thread() {
     let home = tempfile::tempdir().unwrap();
     let id = ready_pr_thread(home.path());
+    pass(home.path(), &id, "verify", "abc1234");
     agent(home.path())
         .args(["confirm", &id])
         .assert()
@@ -487,7 +684,7 @@ fn a_gated_diff_hash_counts_as_a_diff() {
         "fail",
         &["--diff-hash", "aaaa1111", "--report", "/r/f.md"],
     );
-    confirm(home.path(), &id);
+    confirm_fails(home.path(), &id, "gate failed");
     done_fails(home.path(), &id, "gate failed");
 }
 

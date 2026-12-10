@@ -290,6 +290,24 @@ fn a_batch_with_one_bad_entry_writes_none_of_it() {
 }
 
 #[test]
+fn a_batch_that_names_a_thread_twice_writes_none_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let a = start(home.path(), "Item one");
+    let entries = format!(
+        r#"[{{"id": "{a}", "state": "agent-working", "progress": "first"}},
+            {{"id": "{a}", "state": "waiting-on-me", "progress": "second"}}]"#
+    );
+    agent(home.path(), "batch-9")
+        .args(["report", "--batch"])
+        .write_stdin(entries)
+        .assert()
+        .failure()
+        .stderr(contains(format!("names thread {a} twice")));
+    let t = show_json(home.path(), &a);
+    assert_eq!(t["log"].as_array().unwrap().len(), 1, "{t}");
+}
+
+#[test]
 fn set_changes_fields_but_never_the_id() {
     let home = tempfile::tempdir().unwrap();
     let id = start(home.path(), "Fix auth");
@@ -490,8 +508,11 @@ fn a_bad_clock_override_is_an_error() {
         .stderr(contains("FEEDR_NOW"));
 }
 
+/// Without herdr's agent list, goto can't tell a live session from a gone
+/// one, so it resumes nothing: a second `--resume` on a live session would
+/// run it twice.
 #[test]
-fn goto_without_herdr_names_the_resume_command() {
+fn goto_without_herdrs_agent_list_refuses_to_resume_and_names_the_resume_command() {
     let home = tempfile::tempdir().unwrap();
     let id = start(home.path(), "Add retry");
     let gone = home.path().join("no-herdr.sock");
@@ -500,6 +521,7 @@ fn goto_without_herdr_names_the_resume_command() {
         .args(["goto", &id])
         .assert()
         .failure()
+        .stderr(contains("herdr's agent list is unavailable"))
         .stderr(contains("resume manually: claude --resume sess-1"));
 }
 

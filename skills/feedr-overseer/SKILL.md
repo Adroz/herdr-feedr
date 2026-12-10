@@ -1,6 +1,6 @@
 ---
 name: feedr-overseer
-description: Use when running as the work-threads overseer — the one long-lived session that follows `feedr thread watch`, gates every "ready to close" claim with a fresh-eyes review and /verify in fresh subagents, sends failed findings back to the working agent, and after the human confirms runs /retro, closes the agent's pane and marks the thread done. Use when the human says "be the overseer", "start the overseer", "gate the threads", or starts a session in the overseer pane.
+description: Use when running as the work-threads overseer — the one long-lived session that follows `feedr thread watch`, gates every "ready to close" claim with a fresh-eyes review and /verify in fresh subagents, sends failed findings back to the working agent, and after the human confirms runs /retro, marks the thread done and closes the agent's pane. Use when the human says "be the overseer", "start the overseer", "gate the threads", or starts a session in the overseer pane.
 ---
 
 # feedr overseer
@@ -22,7 +22,8 @@ your own herdr pane for as long as the human keeps you open.
   bad item must not hold up the rest.
 - **Never edit thread files.** Every write is a `feedr thread` command.
 - **Never close a thread on an agent's word.** `feedr thread done` runs only after the human's
-  confirm, and it refuses on its own when the gate or the confirm is missing.
+  confirm, and it refuses on its own when the gate or the confirm is missing. Never close an
+  agent's pane before `done` succeeded.
 - Use only the herdr calls named here. Never `layout.apply`, never focus a pane or switch the
   human's tab.
 
@@ -61,9 +62,8 @@ The watch streams only what happens after it starts, so catch up once:
 feedr thread list --state ready-to-close --json
 ```
 
-Gate each listed thread whose `gate` is `null` or not `current`. A thread whose current gate
-passed and whose log has a `confirm` after its newest report is waiting to close: run
-[Close](#close) for it.
+Gate each listed thread whose `gate` is `null` or not `current`. A thread whose log has a
+`confirm` after its newest report is waiting to close: run [Close](#close) for it.
 
 ## Gate
 
@@ -73,9 +73,18 @@ On `ready_to_close`, for that one thread:
 feedr thread show fix-auth --json
 ```
 
-**1. Find the diff.** From the thread's evidence: a PR (`gh pr diff`, head SHA from
-`gh pr view --json headRefOid`), a pushed branch, or uncommitted work in an attached worktree
-(the scratch dir or the session's working dir; hash it with `git diff HEAD | git hash-object --stdin`).
+**1. Find the diff and the SHA to gate on.** From the thread's evidence: its PRs, a pushed
+branch, or uncommitted work in an attached worktree (the scratch dir or the session's working
+dir; hash it with `git diff HEAD | git hash-object --stdin`). Read each PR's state in `facts`
+(`show --json`). Only open PRs' heads can make a passed gate outdated, and the gate's SHA must
+match every open PR's head:
+
+| The thread's PRs | Review | Record `--sha` |
+|---|---|---|
+| One open (any others merged or closed) | that PR's diff (`gh pr diff`) | its head (`gh pr view --json headRefOid`) |
+| All merged or closed | the merged work on the base branch | the newest merge commit (`gh pr view --json mergeCommit`); with none merged, the base branch's head |
+| Several open, with different heads | don't gate | record `verify` `blocked` on the newest open head, with `--reason "several open PRs: merge or close all but one, then report again"` |
+| None | the branch or the uncommitted work | the branch's head commit, or `--diff-hash` |
 
 **2. Pick the checks.**
 
@@ -131,11 +140,20 @@ with the findings; don't send it again.
 ## Close
 
 On `confirm` (or when the human tells you to confirm, after you ran
-`feedr thread confirm fix-auth` for them):
+`feedr thread confirm fix-auth` for them; `confirm` refuses until the current gate passed as
+`done` needs):
 
-1. Take the working agent's pane from `agents`. With no live pane, skip to step 4 and note that
+1. Check that `done` would succeed:
+
+   ```sh
+   feedr thread done --dry-run fix-auth
+   ```
+
+   If it fails, stop: leave the pane open and tell the human the reason it prints (a new
+   report since the confirm, red CI, a conflict, an outdated gate). Don't run `/retro`.
+2. Take the working agent's pane from `agents`. With no live pane, skip to step 5 and note that
    no retro ran.
-2. Type `/retro` into it and wait for it to finish (up to 30 minutes):
+3. Type `/retro` into it and wait for it to finish (up to 30 minutes):
 
    ```sh
    herdr agent prompt w1:p7 "/retro Write your findings to <scratch_dir>/retro.md and append them under a '## fix-auth' heading to <findings_queue>." --wait --timeout 1800000
@@ -143,17 +161,18 @@ On `confirm` (or when the human tells you to confirm, after you ran
 
    Leave out the scratch-dir part when the thread has none. If herdr answers `agent_blocked`
    or the wait times out, stop and tell the human; don't close the pane.
-3. Check the files were written. If not, save the agent's output yourself
+4. Check the files were written. If not, save the agent's output yourself
    (`herdr agent read w1:p7 --source recent --lines 200`) into the same places.
-4. Close the pane, then mark the thread done:
+5. Mark the thread done, and only when that succeeds close the pane:
 
    ```sh
-   herdr pane close w1:p7
    feedr thread done fix-auth
+   herdr pane close w1:p7
    ```
 
-   If `done` refuses, it says what is missing: tell the human. It also refuses while the
-   facts need the human (red CI, changes requested, conflicted, a ticket comment); its
+   If `done` fails, leave the pane open and tell the human what it says is missing (the retro
+   may have pushed a commit or reported again, which opens a new round). It also refuses while
+   the facts need the human (red CI, changes requested, conflicted, a ticket comment); its
    `--force` skips only that check. Use `--force` only when the human tells you to.
 
 Retro findings stay in the queue until the human reads it; don't interrupt them with them.

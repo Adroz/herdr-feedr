@@ -33,6 +33,9 @@ pub struct Watcher {
     threads: Vec<Thread>,
     /// herdr's agents by pane id.
     agents: HashMap<String, AgentInfo>,
+    /// `seen` holds a good read. Until it does, the next good read is
+    /// history, not news. `Default` leaves it false: see [`Watcher::start`].
+    primed: bool,
 }
 
 impl Watcher {
@@ -45,14 +48,31 @@ impl Watcher {
                 .collect(),
             threads,
             agents: HashMap::new(),
+            primed: true,
         }
+    }
+
+    /// A watcher for the threads the watch found at its start, or, when
+    /// that read failed, one that takes the first good read as history.
+    pub fn start(threads: Option<Vec<Thread>>) -> Self {
+        threads.map_or_else(Self::default, Self::new)
     }
 
     /// The events for every log entry written since the last call.
     pub fn on_threads(&mut self, mut threads: Vec<Thread>) -> Vec<Value> {
         threads.sort_by(|a, b| a.id.cmp(&b.id));
+        if !self.primed {
+            *self = Watcher {
+                agents: std::mem::take(&mut self.agents),
+                ..Watcher::new(threads)
+            };
+            return Vec::new();
+        }
         let mut out = Vec::new();
-        let mut seen = HashMap::new();
+        // A thread missing from this read (half-written, or moved to the
+        // archive) keeps its count, so it never replays if it reads again.
+        // The counts outlive archived threads: one small entry each.
+        let mut seen = self.seen.clone();
         for t in &threads {
             let from = self.seen.get(&t.id).copied().unwrap_or(0);
             // A log never shrinks; if it did, the file was replaced, and
@@ -223,7 +243,7 @@ pub fn run(store: &Store) -> Result<()> {
         tx.clone(),
     )?;
     socket::spawn_event_thread(socket::socket_path_from_env(), tx);
-    let mut watcher = Watcher::new(read_threads(store));
+    let mut watcher = Watcher::start(read_threads(store));
     let mut out = std::io::stdout().lock();
     let hello = json!({
         "event": "watching",
@@ -238,9 +258,11 @@ pub fn run(store: &Store) -> Result<()> {
 }
 
 /// Every live thread that reads; the rest are skipped quietly, as the
-/// threads pane skips them (a half-written file reads next time).
-fn read_threads(store: &Store) -> Vec<Thread> {
-    store.load_live().map(|(t, _)| t).unwrap_or_default()
+/// threads pane skips them (a half-written file reads next time). `None`
+/// when the threads dir itself can't be read: that is no news, not an
+/// empty dir.
+fn read_threads(store: &Store) -> Option<Vec<Thread>> {
+    store.load_live().ok().map(|(t, _)| t)
 }
 
 /// Turn app events into NDJSON lines until the channel closes or a write
@@ -255,7 +277,7 @@ fn pump(
     loop {
         let events = match rx.recv_timeout(rescan) {
             Ok(AppEvent::ThreadsChanged) | Err(RecvTimeoutError::Timeout) => {
-                watcher.on_threads(read_threads(store))
+                read_threads(store).map_or_else(Vec::new, |ts| watcher.on_threads(ts))
             }
             Ok(AppEvent::Agents(agents)) => watcher.on_agents(agents),
             Ok(AppEvent::AgentStatus { pane_id, status }) => watcher.on_status(&pane_id, status),
@@ -390,6 +412,62 @@ mod tests {
             evs[1]["agents"],
             json!([{"session": "claude:abc", "pane_id": "w1:p7", "status": "idle"}])
         );
+    }
+
+    fn push_report(t: &mut Thread, state: ClaimedState) {
+        let by = t.evidence[0].attached_by.clone();
+        let now = t.created_at;
+        t.push(
+            now,
+            &by,
+            Entry::Report {
+                state,
+                waiting_on: None,
+                progress: None,
+                next: None,
+                evidence: vec![],
+                reason: None,
+            },
+        );
+    }
+
+    #[test]
+    fn a_thread_missing_from_one_read_does_not_replay_its_history() {
+        let mut t = thread_with_session("fix-auth", "abc");
+        push_report(&mut t, ClaimedState::ReadyToClose);
+        let mut w = Watcher::new(vec![t.clone()]);
+
+        // A read that misses the thread (a half-written file, say).
+        assert!(w.on_threads(vec![]).is_empty());
+        push_report(&mut t, ClaimedState::AgentWorking);
+        let evs = w.on_threads(vec![t]);
+
+        assert_eq!(evs.len(), 1, "{evs:?}");
+        assert_eq!(evs[0]["state"], "agent-working");
+    }
+
+    #[test]
+    fn after_a_failed_first_read_the_first_good_read_is_history() {
+        let mut t = thread_with_session("fix-auth", "abc");
+        push_report(&mut t, ClaimedState::ReadyToClose);
+        let mut w = Watcher::start(None);
+
+        assert!(w.on_threads(vec![t.clone()]).is_empty());
+        push_report(&mut t, ClaimedState::AgentWorking);
+        let evs = w.on_threads(vec![t]);
+
+        assert_eq!(evs.len(), 1, "{evs:?}");
+        assert_eq!(evs[0]["state"], "agent-working");
+    }
+
+    #[test]
+    fn a_failed_read_is_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, "").unwrap();
+        assert!(read_threads(&Store::new(file)).is_none());
+        let empty = read_threads(&Store::new(dir.path().to_path_buf()));
+        assert_eq!(empty.map(|ts| ts.len()), Some(0));
     }
 
     /// A writer whose flush fails once it holds `n` lines, so `pump` stops like it does

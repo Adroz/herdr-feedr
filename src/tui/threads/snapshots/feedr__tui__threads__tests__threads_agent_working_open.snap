@@ -2,17 +2,17 @@
 source: src/tui/threads/tests.rs
 expression: "d.screen().join(\"\\n\")"
 ---
-2 need you · 1 working
+no facts yet
 
 ▾ Needs you 2
 ▌Rename config keys
-▌unverified · needs you                     6h
+▌unverified                                 6h
 ▌Add retry to the upload client
 ▌unverified · you: rebase and fix CI        2d
 
 ▾ Ready to close 1
 ▌Docs: install guide
-▌unverified · ready to close                1h
+▌unverified                                 1h
 
 ▾ Waiting on others 1
 ▌Bump the parser dependency
@@ -20,6 +20,6 @@ expression: "d.screen().join(\"\\n\")"
 
 ▾ Agent working 1
 ▌Batch: fix 12 widgets
-▌unverified · working                      10m
+▌unverified                                10m
 
 ▸ Parked 1

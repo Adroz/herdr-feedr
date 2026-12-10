@@ -19,9 +19,12 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub enum ThreadCmd {
-    /// Start a thread with a one-line goal; prints its id
+    /// Start a thread with a one-sentence goal; prints its id
     Start {
-        /// The thread's goal, one line
+        /// The thread's goal: one sentence naming the outcome, not the
+        /// activity, in about 90 characters (two lines of a narrow sidebar).
+        /// Good: "Uploads accept .zip files". Bad: "Working on the upload gate
+        /// and fixing CI"
         goal: String,
         /// The state it starts in
         #[arg(long, value_enum, default_value_t = ClaimedState::AgentWorking)]

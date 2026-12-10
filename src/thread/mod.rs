@@ -63,18 +63,6 @@ impl ClaimedState {
             ClaimedState::Done => "done",
         }
     }
-
-    /// The state in a few words, as the threads pane shows it.
-    pub fn label(self) -> &'static str {
-        match self {
-            ClaimedState::WaitingOnMe => "needs you",
-            ClaimedState::WaitingOnOthers => "waiting",
-            ClaimedState::AgentWorking => "working",
-            ClaimedState::ReadyToClose => "ready to close",
-            ClaimedState::Parked => "parked",
-            ClaimedState::Done => "done",
-        }
-    }
 }
 
 impl fmt::Display for ClaimedState {

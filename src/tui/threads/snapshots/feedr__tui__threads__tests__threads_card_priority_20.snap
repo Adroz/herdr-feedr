@@ -2,19 +2,17 @@
 source: src/tui/threads/tests.rs
 expression: "d.screen().join(\"\\n\")"
 ---
-← Esc back
+← Esc Needs y… · 30m
 
-port-importer
-Needs you · 30m
 Goal
 Port the importer
 Priority
 ship-v2 — Ship v2 of
 the importer
-Last report
-30m ago by claude:0…
 Facts
 · unverified: no ev…
+Last report
+30m ago by claude:0…
 
 g go to session · r
 re-pull · o open PR

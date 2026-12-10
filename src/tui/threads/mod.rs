@@ -26,7 +26,7 @@ use crate::thread::{Claim, ClaimedState, Evidence, Thread, Time};
 use crate::tui::app::App;
 use crate::tui::socket::{AgentInfo, Herdr};
 use crate::tui::AppEvent;
-use crossterm::event::{Event, KeyCode, KeyEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -724,8 +724,26 @@ pub fn pr_url(t: &Thread, facts: &FactsCache) -> Option<String> {
     }
 }
 
-/// Route one terminal event to the app's threads panel.
-pub fn handle_event(app: &mut App, ev: &Event) {
+/// Route one terminal event to the app's threads panel, drawn in `area`.
+/// A left click on the card's back control goes back to the list; other
+/// mouse events do nothing.
+pub fn handle_event(app: &mut App, ev: &Event, area: ratatui::layout::Rect) {
+    if let Event::Mouse(m) = ev {
+        let Some(panel) = app.threads.as_mut() else {
+            return;
+        };
+        let inside = m.column >= area.x && m.row >= area.y;
+        if m.kind == MouseEventKind::Down(MouseButton::Left)
+            && inside
+            && panel.card.is_some()
+            && panel.picker.is_none()
+            && view::is_back(m.column - area.x, m.row - area.y)
+        {
+            panel.notice = None;
+            panel.apply(ThreadAction::Back);
+        }
+        return;
+    }
     let Some(action) = translate(ev) else { return };
     if action == ThreadAction::Quit {
         app.should_quit = true;

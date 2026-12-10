@@ -2,27 +2,22 @@
 source: src/tui/threads/tests.rs
 expression: "d.screen().join(\"\\n\")"
 ---
-← Esc back
+← Esc Needs you · 2h
 
-add-retry
-Needs you · 2h
-→ you: rebase and
-fix CI
 Goal
 Add retry to the
 upload client
-Progress
-Draft PR open; tests
-green locally.
+→ you: rebase and
+fix CI
 Next
 Rebase, get CI
 green, mark ready.
-Last report
-2h ago by claude:01…
 Facts
 · PR #12 not pulled
 Sessions
 claude:0198f3ab
+Last report
+2h ago by claude:01…
 
 g go to session · r
 re-pull · o open PR

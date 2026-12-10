@@ -253,6 +253,11 @@ fn list_lines(panel: &ThreadsPanel, w: usize, now: Time) -> (Vec<Line<'static>>,
     for e in panel.error.iter().chain(&panel.notice) {
         lines.push(Line::styled(ellipsize(e, w), Style::new().fg(theme::RED)));
     }
+    if let Some(q) = confirm_question(panel) {
+        for x in wrap(&q, w) {
+            lines.push(Line::styled(x, Style::new().fg(theme::YELLOW).bold()));
+        }
+    }
     let rows = panel.rows();
     if rows.is_empty() && panel.error.is_none() {
         lines.push(Line::styled("No open threads.", dim()));
@@ -579,11 +584,18 @@ fn card_lines(
         let text = format!("{when} by {}", c.by);
         l.push(plain(ellipsize(&text, w)));
     }
-    let hints = hints();
-    if !hints.is_empty() {
+    if let Some(q) = confirm_question(panel) {
         l.push(Line::raw(""));
-        for x in wrap(&hints.join(" · "), w) {
-            l.push(label(&x));
+        for x in wrap(&q, w) {
+            l.push(Line::styled(x, Style::new().fg(theme::YELLOW).bold()));
+        }
+    } else {
+        let hints = hints(panel.confirmable(s));
+        if !hints.is_empty() {
+            l.push(Line::raw(""));
+            for x in wrap(&hints.join(" · "), w) {
+                l.push(label(&x));
+            }
         }
     }
     if let Some(n) = &panel.notice {
@@ -592,6 +604,15 @@ fn card_lines(
         }
     }
     Some((card_top(s, w, now), l))
+}
+
+/// `c`'s question, while it waits for y/n: `Confirm <goal>? y/n`.
+fn confirm_question(panel: &ThreadsPanel) -> Option<String> {
+    let id = panel.confirming.as_ref()?;
+    let goal = panel
+        .shown_by_id(id)
+        .map_or(id.as_str(), |s| s.thread.goal.as_str());
+    Some(format!("Confirm {goal}? y/n"))
 }
 
 #[cfg(test)]

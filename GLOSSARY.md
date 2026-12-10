@@ -41,6 +41,10 @@ An agent session attached to the thread is doing its work now.
 **Ready to close**:
 The agent says the goal is met. The thread becomes done only after the done gate passes and the human confirms.
 
+**Confirm**:
+The human's word that a ready-to-close thread may finish. It counts only when given through a channel no agent can write: the threads pane, or a terminal outside the agent's pane. An agent never confirms its own thread.
+_Avoid_: Approve, sign off
+
 **Parked**:
 Work ended on purpose before its goal was met, with a reason. Final, like done; the log is kept.
 

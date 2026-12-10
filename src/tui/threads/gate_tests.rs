@@ -162,3 +162,134 @@ fn a_second_failed_round_puts_the_thread_in_needs_you() {
     );
     assert!(card.contains(&"  /r/2.md".to_string()), "{card:#?}");
 }
+
+/// "Add retry", ready to close with both checks passed on its SHA.
+fn passed() -> Thread {
+    let mut t = ready();
+    gate(&mut t, GateCheck::FreshEyes, GateOutcome::Pass, 10, None);
+    gate(&mut t, GateCheck::Verify, GateOutcome::Pass, 5, None);
+    t
+}
+
+/// The confirms the store holds for "add-retry", by author.
+fn confirms(d: &Driver) -> Vec<String> {
+    crate::thread::store::Store::new(d.threads_dir())
+        .load("add-retry")
+        .unwrap()
+        .entries()
+        .filter(|s| matches!(s.entry, Entry::Confirm))
+        .map(|s| s.by.to_string())
+        .collect()
+}
+
+#[test]
+fn c_on_a_passed_card_asks_then_y_confirms_as_the_human() {
+    let mut d = Driver::threads(&[passed()], 46, 24);
+    open_card(&mut d);
+    let hint = d.screen().join(" ");
+    assert!(hint.contains("o open PR · c confirm"), "{hint}");
+    d.key(KeyCode::Char('c'), KeyModifiers::NONE);
+    assert!(
+        d.screen().iter().any(|l| l == "Confirm Add retry? y/n"),
+        "{:#?}",
+        d.screen()
+    );
+    assert!(confirms(&d).is_empty(), "nothing written before y");
+    d.key(KeyCode::Char('y'), KeyModifiers::NONE);
+    assert_eq!(confirms(&d), ["me"]);
+    assert!(!d.screen().iter().any(|l| l.contains("y/n")));
+    assert!(d.thread_runs().is_empty(), "{:?}", d.thread_runs());
+}
+
+#[test]
+fn c_on_a_list_row_asks_too() {
+    let mut d = Driver::threads(&[passed()], 46, 24);
+    if d.screen()[2].starts_with('▸') {
+        d.key(KeyCode::Enter, KeyModifiers::NONE);
+    }
+    d.key(KeyCode::Down, KeyModifiers::NONE);
+    d.key(KeyCode::Char('c'), KeyModifiers::NONE);
+    assert!(
+        d.screen().iter().any(|l| l == "Confirm Add retry? y/n"),
+        "{:#?}",
+        d.screen()
+    );
+    d.key(KeyCode::Char('y'), KeyModifiers::NONE);
+    assert_eq!(confirms(&d), ["me"]);
+}
+
+#[test]
+fn any_key_but_y_cancels_the_confirm() {
+    let mut d = Driver::threads(&[passed()], 46, 24);
+    open_card(&mut d);
+    let card = d.screen();
+    d.key(KeyCode::Char('c'), KeyModifiers::NONE);
+    d.key(KeyCode::Char('n'), KeyModifiers::NONE);
+    assert!(confirms(&d).is_empty());
+    assert_eq!(d.screen(), card, "back to the card as it was");
+    // The cancelling key does nothing else: Esc leaves the prompt, not the card.
+    d.key(KeyCode::Char('c'), KeyModifiers::NONE);
+    d.key(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(d.screen(), card);
+}
+
+#[test]
+fn c_does_nothing_and_is_not_hinted_until_the_gate_passes() {
+    let mut running = ready();
+    gate(
+        &mut running,
+        GateCheck::FreshEyes,
+        GateOutcome::Pass,
+        10,
+        None,
+    );
+    gate(
+        &mut running,
+        GateCheck::Verify,
+        GateOutcome::Running,
+        5,
+        None,
+    );
+    let mut failed = ready();
+    gate(&mut failed, GateCheck::Verify, GateOutcome::Fail, 5, None);
+    for t in [running, failed] {
+        let mut d = Driver::threads(&[t], 46, 24);
+        open_card(&mut d);
+        let card = d.screen();
+        assert!(!card.join(" ").contains("· c"), "{card:#?}");
+        d.key(KeyCode::Char('c'), KeyModifiers::NONE);
+        assert_eq!(d.screen(), card);
+        assert!(confirms(&d).is_empty());
+    }
+}
+
+#[test]
+fn c_is_not_offered_again_once_confirmed() {
+    let mut t = passed();
+    t.push(ago(1), &Author::Me, Entry::Confirm);
+    let mut d = Driver::threads(&[t], 46, 24);
+    open_card(&mut d);
+    let card = d.screen();
+    assert!(!card.join(" ").contains("· c"), "{card:#?}");
+    d.key(KeyCode::Char('c'), KeyModifiers::NONE);
+    assert_eq!(d.screen(), card);
+}
+
+#[test]
+fn a_refused_confirm_shows_why_and_writes_nothing() {
+    let mut d = Driver::threads(&[passed()], 46, 24);
+    open_card(&mut d);
+    d.key(KeyCode::Char('c'), KeyModifiers::NONE);
+    // The agent reports again before the human answers: the passed round
+    // no longer covers the newest report.
+    let mut moved = passed();
+    report(&mut moved, ClaimedState::ReadyToClose, 2);
+    d.write_thread(&moved);
+    d.key(KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(confirms(&d).is_empty());
+    let screen = d.screen().join("\n");
+    assert!(
+        screen.contains("can't be") && screen.contains("confirmed"),
+        "{screen}"
+    );
+}

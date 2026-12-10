@@ -32,6 +32,14 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+/// The herdr pane this process runs in, set by herdr for pane processes.
+pub const PANE_ENV: &str = "HERDR_PANE_ID";
+
+/// This process's herdr pane, when it runs inside herdr.
+pub fn current_pane() -> Option<String> {
+    std::env::var(PANE_ENV).ok().filter(|v| !v.is_empty())
+}
+
 /// Wall-clock time as threads store it: RFC 3339 with the writer's offset.
 pub type Time = DateTime<FixedOffset>;
 
@@ -206,6 +214,11 @@ pub struct Attached {
     pub evidence: Evidence,
     pub attached_at: Time,
     pub attached_by: Author,
+    /// The herdr pane a session ran in when it was attached (or when it
+    /// last reported), so a new session in that pane can find its thread
+    /// (SPEC §10.5). Only on sessions attached from inside herdr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
 }
 
 /// Which done-gate check a `gate` entry records (SPEC §10.9).
@@ -272,6 +285,11 @@ pub enum Entry {
     Confirm,
     /// A prompt sent to the thread's agent (reserved for steering).
     Steer { text: String },
+    /// `set goal` changed the goal from `from` to `to` (SPEC §10.1).
+    Goal { from: String, to: String },
+    /// The human opened the card of a thread whose goal changed, so the
+    /// change is seen (SPEC §10.2). Always by `me`.
+    GoalSeen,
 }
 
 /// One stamped log entry.
@@ -423,6 +441,36 @@ impl Thread {
         claim
     }
 
+    /// The goal the thread started with: the `from` of its first goal
+    /// change, else the goal it has now.
+    pub fn first_goal(&self) -> &str {
+        self.entries()
+            .find_map(|s| match &s.entry {
+                Entry::Goal { from, .. } => Some(from.as_str()),
+                _ => None,
+            })
+            .unwrap_or(&self.goal)
+    }
+
+    /// Whether the goal differs from the [first goal](Self::first_goal).
+    pub fn goal_changed(&self) -> bool {
+        self.first_goal() != self.goal
+    }
+
+    /// Whether the goal changed after the human last saw a change: the
+    /// newest `goal` entry comes after the newest `goal_seen` entry.
+    pub fn goal_change_unseen(&self) -> bool {
+        let mut unseen = false;
+        for s in self.entries() {
+            match s.entry {
+                Entry::Goal { .. } => unseen = true,
+                Entry::GoalSeen => unseen = false,
+                _ => {}
+            }
+        }
+        unseen
+    }
+
     /// Attach `ev` unless the thread already holds it.
     pub fn attach(&mut self, ev: Evidence, at: Time, by: &Author) {
         if !self.evidence.iter().any(|a| a.evidence == ev) {
@@ -430,8 +478,25 @@ impl Thread {
                 evidence: ev,
                 attached_at: at,
                 attached_by: by.clone(),
+                pane: None,
             });
         }
+    }
+
+    /// Record that `session`, which the thread holds, runs in herdr pane
+    /// `pane`. Nothing happens outside herdr (`None`).
+    pub fn record_pane(&mut self, session: &AgentRef, pane: Option<&str>) {
+        let Some(pane) = pane else { return };
+        let ev = Evidence::Session(session.clone());
+        if let Some(a) = self.evidence.iter_mut().find(|a| a.evidence == ev) {
+            a.pane = Some(pane.to_string());
+        }
+    }
+
+    /// The newest attached session, as attached.
+    pub fn newest_session(&self) -> Option<&Attached> {
+        let newest = Evidence::Session(self.sessions().into_iter().next()?);
+        self.evidence.iter().find(|a| a.evidence == newest)
     }
 
     pub fn push(&mut self, at: Time, by: &Author, entry: Entry) {

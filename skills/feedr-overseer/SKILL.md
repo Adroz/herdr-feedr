@@ -100,7 +100,10 @@ feedr thread gate fix-auth --check verify --outcome fail --sha abc1234 --report 
 ```
 
 - **fresh-eyes:** a subagent with only the goal and the diff reviews it as a careful senior
-  engineer would: bugs, missed cases, the goal not met. Its findings decide pass or fail.
+  engineer would: bugs, missed cases, the goal not met. Give it the current `goal`, and also
+  `first_goal` when the two differ (from `show --json`). It says whether the work meets the
+  current goal, and, when the goal changed, whether the change looks like moving the target
+  to fit the work. Its findings decide pass or fail.
 - **verify:** a subagent sees the change working. If the repo has its own `verify` skill, the
   subagent uses it. If not, the subagent uses Claude Code's built-in `run` skill: it launches
   and drives the project's app to see the change work (it finds a project launch skill, else
@@ -154,3 +157,21 @@ On `confirm` (or when the human tells you to confirm, after you ran
    `--force` skips only that check. Use `--force` only when the human tells you to.
 
 Retro findings stay in the queue until the human reads it; don't interrupt them with them.
+
+## Abandoned threads
+
+A thread can lose its agent without a report: the pane closed, or the session was cleared for
+other work. Tell the human about it, once per thread, when either happens:
+
+- `agent_gone` arrives for a session, and a thread in its `threads` has a newest report that
+  claims `agent-working` (check with `feedr thread show <id> --json`: `claimed_state`).
+- A thread turns stale with rule `no-live-session` (`stale` in `show --json` or
+  `feedr thread list --state agent-working --json`, which you can check every few minutes).
+
+Say it in one line that names the thread by its goal: `"Ship the widget export" lost its agent:
+park it (feedr thread park <id> --reason "…"), or press g on it in the threads pane to resume
+it.` Never say this for a thread whose claimed state is parked, waiting on me, waiting on
+others or done. Never park a thread yourself: parking is the human's or the agent's choice.
+Keep a list of the thread ids you already told the human about, and don't tell them again;
+a new report on the thread clears it from the list. The list lives in this session, so after a
+restart you may tell the human once more.

@@ -1,0 +1,18 @@
+---
+source: src/tui/threads/tests.rs
+expression: "d.screen().join(\"\\n\")"
+---
+← Esc                           Needs you · 2h
+
+Goal
+Add retry and backoff to every network client
+first goal: Add retry to the upload client
+→ you: rebase and fix CI
+Next
+Rebase, get CI green, mark ready.
+Facts
+· unverified: no evidence
+Last report
+2h ago by claude:0198f3ab
+
+g go to session · r re-pull · o open PR

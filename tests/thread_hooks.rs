@@ -114,7 +114,7 @@ fn session_start_tells_a_resumed_session_its_thread() {
 }
 
 #[test]
-fn session_start_injects_nothing_for_a_session_with_no_thread() {
+fn a_session_with_no_thread_is_told_in_one_line_how_to_start_one() {
     let home = tempfile::tempdir().unwrap();
     start(home.path(), "sess-other", "Someone else's work");
     let out = ok(&mut hook(
@@ -122,7 +122,143 @@ fn session_start_injects_nothing_for_a_session_with_no_thread() {
         "session-start",
         session_start_input("sess-1", "startup"),
     ));
-    assert_eq!(injected(&out), None);
+    let ctx = injected(&out).expect("context injected");
+    assert_eq!(ctx.trim().lines().count(), 1, "{ctx}");
+    assert!(
+        ctx.contains("feedr thread start \"<one-sentence outcome>\""),
+        "{ctx}"
+    );
+    assert!(ctx.contains("quick question"), "{ctx}");
+    assert!(!ctx.contains("someone-else"), "{ctx}");
+}
+
+// ---- A new session in a pane that had a thread (/clear handoff) ----
+
+const PANE: &str = "w1:p7";
+
+/// Start a thread as `claude:<session>` running in herdr pane `pane`.
+fn start_in_pane(home: &Path, session: &str, pane: &str, goal: &str) -> String {
+    ok(thread(home)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .env("HERDR_PANE_ID", pane)
+        .args(["start", goal]))
+    .trim()
+    .to_string()
+}
+
+fn session_start_in_pane(home: &Path, session: &str, pane: &str, source: &str) -> Option<String> {
+    injected(&ok(hook(
+        home,
+        "session-start",
+        session_start_input(session, source),
+    )
+    .env("HERDR_PANE_ID", pane)))
+}
+
+#[test]
+fn an_attach_inside_herdr_records_the_pane_the_session_ran_in() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start_in_pane(home.path(), "sess-1", PANE, "Ship the widget export");
+    ok(thread(home.path())
+        .env("CLAUDE_CODE_SESSION_ID", "sess-2")
+        .env("HERDR_PANE_ID", "w1:p9")
+        .args(["attach", &id, "session:claude:sess-2"]));
+    // Outside herdr no pane is recorded.
+    ok(thread(home.path()).args(["attach", &id, "session:claude:sess-3"]));
+    let t = show_json(home.path(), &id);
+    let pane_of = |r: &str| {
+        t["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["ref"] == r)
+            .unwrap()["pane"]
+            .clone()
+    };
+    assert_eq!(pane_of("session:claude:sess-1"), PANE);
+    assert_eq!(pane_of("session:claude:sess-2"), "w1:p9");
+    assert_eq!(pane_of("session:claude:sess-3"), Value::Null);
+}
+
+#[test]
+fn a_cleared_session_is_offered_its_panes_last_thread_to_continue_or_park() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start_in_pane(home.path(), "sess-1", PANE, "Ship the widget export");
+    let ctx = session_start_in_pane(home.path(), "sess-2", PANE, "clear").expect("context");
+    assert!(ctx.contains(&id), "{ctx}");
+    assert!(ctx.contains("agent-working"), "{ctx}");
+    assert!(ctx.contains("\"Ship the widget export\""), "{ctx}");
+    assert!(ctx.contains("/clear"), "{ctx}");
+    assert!(ctx.contains("continue it, or park it?"), "{ctx}");
+    assert!(
+        ctx.contains(&format!("feedr thread attach {id} session:claude:sess-2")),
+        "{ctx}"
+    );
+    assert!(
+        ctx.contains(&format!(
+            "feedr thread park {id} --reason \"cleared for new work\""
+        )),
+        "{ctx}"
+    );
+    assert!(ctx.contains("feedr thread start"), "{ctx}");
+    // Asking writes nothing: the session is not attached until it continues.
+    let refs = show_json(home.path(), &id)["evidence"].to_string();
+    assert!(!refs.contains("sess-2"), "{refs}");
+
+    // Any source gets the offer; the wording follows the source.
+    let ctx = session_start_in_pane(home.path(), "sess-3", PANE, "startup").expect("context");
+    assert!(ctx.contains("continue it, or park it?"), "{ctx}");
+    assert!(!ctx.contains("/clear"), "{ctx}");
+}
+
+#[test]
+fn the_newest_open_thread_of_the_pane_is_offered_and_never_a_final_one() {
+    let home = tempfile::tempdir().unwrap();
+    let old = start_in_pane(home.path(), "sess-1", PANE, "Old widget work");
+    let newer = ok(thread(home.path())
+        .env("CLAUDE_CODE_SESSION_ID", "sess-2")
+        .env("HERDR_PANE_ID", PANE)
+        .env("FEEDR_NOW", "2026-12-09T11:00:00+11:00")
+        .args(["start", "Newer widget work"]))
+    .trim()
+    .to_string();
+    let ctx = session_start_in_pane(home.path(), "sess-9", PANE, "clear").expect("context");
+    assert!(ctx.contains(&newer), "{ctx}");
+    assert!(!ctx.contains(&old), "{ctx}");
+
+    ok(thread(home.path()).args(["park", &newer, "--reason", "dropped"]));
+    let ctx = session_start_in_pane(home.path(), "sess-9", PANE, "clear").expect("context");
+    assert!(ctx.contains(&old), "{ctx}");
+
+    ok(thread(home.path()).args(["park", &old, "--reason", "dropped"]));
+    let ctx = session_start_in_pane(home.path(), "sess-9", PANE, "clear").expect("context");
+    assert!(!ctx.contains("park it?"), "{ctx}");
+    assert!(ctx.contains("feedr thread start"), "{ctx}");
+}
+
+#[test]
+fn a_thread_whose_newest_session_moved_to_another_pane_is_not_offered() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start_in_pane(home.path(), "sess-1", PANE, "Ship the widget export");
+    ok(thread(home.path())
+        .env("CLAUDE_CODE_SESSION_ID", "sess-2")
+        .env("HERDR_PANE_ID", "w1:p9")
+        .env("FEEDR_NOW", "2026-12-09T11:00:00+11:00")
+        .args(["report", &id, "--state", "agent-working"]));
+    let ctx = session_start_in_pane(home.path(), "sess-9", PANE, "clear").expect("context");
+    assert!(!ctx.contains(&id), "{ctx}");
+    let ctx = session_start_in_pane(home.path(), "sess-9", "w1:p9", "clear").expect("context");
+    assert!(ctx.contains(&id), "{ctx}");
+}
+
+#[test]
+fn a_session_on_a_thread_is_told_its_thread_not_the_panes() {
+    let home = tempfile::tempdir().unwrap();
+    let other = start_in_pane(home.path(), "sess-1", PANE, "Other work");
+    let mine = start(home.path(), "sess-2", "My work");
+    let ctx = session_start_in_pane(home.path(), "sess-2", PANE, "resume").expect("context");
+    assert!(ctx.contains(&mine), "{ctx}");
+    assert!(!ctx.contains(&other), "{ctx}");
 }
 
 #[test]
@@ -176,7 +312,8 @@ fn session_start_leaves_out_parked_threads() {
         "session-start",
         session_start_input("sess-1", "resume"),
     ));
-    assert_eq!(injected(&out), None);
+    let ctx = injected(&out).expect("context injected");
+    assert!(!ctx.contains(&id), "{ctx}");
 }
 
 fn stop_input(session: &str, transcript: &str, active: bool) -> Value {
@@ -347,4 +484,23 @@ fn the_stop_hook_shows_the_evidence_list_syntax() {
     report(home.path(), "sess-1", &id, "waiting-on-others");
     let why = run_stop(home.path(), "sess-1", "push-after-report.jsonl").expect("blocked");
     assert!(why.contains("--evidence pr:owner/repo#N[,…]"), "{why}");
+}
+
+#[test]
+fn the_handoff_survives_a_second_clear_after_the_new_session_continues() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start_in_pane(home.path(), "sess-1", PANE, "Ship the widget export");
+    session_start_in_pane(home.path(), "sess-2", PANE, "clear").expect("offer");
+    // The continue command, run from the new session's shell, whose
+    // identity may still resolve to the session before /clear.
+    ok(thread(home.path())
+        .env("CLAUDE_CODE_SESSION_ID", "sess-1")
+        .env("HERDR_PANE_ID", PANE)
+        .env("FEEDR_NOW", "2026-12-09T10:30:00+11:00")
+        .args(["attach", &id, "session:claude:sess-2"]));
+    let ctx = session_start_in_pane(home.path(), "sess-2", PANE, "resume").expect("context");
+    assert!(ctx.contains("This session works on"), "{ctx}");
+    let ctx = session_start_in_pane(home.path(), "sess-3", PANE, "clear").expect("offer");
+    assert!(ctx.contains(&id), "{ctx}");
+    assert!(ctx.contains("continue it, or park it?"), "{ctx}");
 }

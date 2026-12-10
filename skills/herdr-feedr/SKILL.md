@@ -130,6 +130,10 @@ working, not an obstacle to route around.
   When you `feedr thread start <goal>`, the goal is one sentence that names the outcome,
   not the activity, and fits two lines of a narrow sidebar: about 90 characters. Good:
   `Uploads accept .zip files`. Bad: `Working on the upload gate and fixing CI`.
+  The goal is what finished work is checked against, so change it in the open. To reword it
+  for clarity with the same outcome, run `feedr thread set <id> goal "<new goal>"`; the human
+  sees the change. When the outcome itself changes, don't rewrite the goal: park the thread
+  with `feedr thread park <id> --reason "<why>"` and start a new one for the new outcome.
 
 ## A worked example
 

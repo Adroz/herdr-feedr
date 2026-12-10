@@ -82,6 +82,10 @@ pub enum ThreadCmd {
         #[arg(long)]
         reason: String,
     },
+    /// Record that the human saw the thread's goal change (run by the
+    /// threads pane when its card opens)
+    #[command(hide = true)]
+    Seen { id: String },
     /// Print a thread and its whole log
     Show {
         id: String,
@@ -352,11 +356,16 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             t.push(now, &author, Entry::Note { text });
             store.save(&lock, &t)?;
         }
+        ThreadCmd::Set {
+            id,
+            field: Field::Goal,
+            values,
+        } => set_goal(&store, &id, &one_line(&values.join(" "), "goal")?)?,
         ThreadCmd::Set { id, field, values } => {
             let lock = store.lock()?;
             let mut t = store.load(&id)?;
             match field {
-                Field::Goal => t.goal = one_line(&values.join(" "), "goal")?,
+                Field::Goal => unreachable!("set goal has its own arm"),
                 Field::Tags => t.tags = values,
                 Field::ScratchDir => match values.as_slice() {
                     [] => t.scratch_dir = None,
@@ -373,6 +382,15 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 },
             }
             store.save(&lock, &t)?;
+        }
+        ThreadCmd::Seen { id } => {
+            let now = clock::now()?;
+            let lock = store.lock()?;
+            let mut t = store.load(&id)?;
+            if t.goal_change_unseen() {
+                t.push(now, &Author::Me, Entry::GoalSeen);
+                store.save(&lock, &t)?;
+            }
         }
         ThreadCmd::Park { id, reason } => {
             let reason = one_line(&reason, "reason")?;
@@ -502,7 +520,19 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             for ev in evs {
                 if !t.evidence.iter().any(|a| a.evidence == ev) {
                     t.attach(ev.clone(), now, &author);
-                    t.push(now, &author, Entry::Attach { evidence: ev });
+                    t.push(
+                        now,
+                        &author,
+                        Entry::Attach {
+                            evidence: ev.clone(),
+                        },
+                    );
+                }
+                // A session attached from inside herdr runs in this pane:
+                // after /clear the new session attaches itself this way,
+                // whoever its identity still resolves to.
+                if let Evidence::Session(s) = &ev {
+                    t.record_pane(s, super::current_pane().as_deref());
                 }
             }
             store.save(&lock, &t)?;
@@ -632,6 +662,29 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// `set <id> goal`: change the goal and log the old and new goal (SPEC
+/// §10.1). The same goal writes nothing.
+fn set_goal(store: &Store, id: &str, to: &str) -> Result<()> {
+    let by = author(None, false)?;
+    let now = clock::now()?;
+    let lock = store.lock()?;
+    let mut t = store.load(id)?;
+    t.ensure_open()?;
+    if t.goal == to {
+        return Ok(());
+    }
+    let from = std::mem::replace(&mut t.goal, to.to_string());
+    t.push(
+        now,
+        &by,
+        Entry::Goal {
+            from,
+            to: to.to_string(),
+        },
+    );
+    store.save(&lock, &t)
 }
 
 /// The facts cache; one that doesn't read is warned about and treated as
@@ -775,6 +828,7 @@ fn read_batch(input: impl std::io::Read) -> Result<Vec<Report>> {
 fn append_report(t: &mut Thread, r: Report, now: Time, author: &Author) {
     if let Author::Session(a) = author {
         t.attach(Evidence::Session(a.clone()), now, author);
+        t.record_pane(a, super::current_pane().as_deref());
     }
     for ev in &r.evidence {
         t.attach(ev.clone(), now, author);
@@ -801,6 +855,8 @@ fn to_json(t: &Thread, ctx: &Context, archived: bool) -> Value {
     json!({
         "id": t.id,
         "goal": t.goal,
+        "first_goal": t.first_goal(),
+        "goal_change_unseen": t.goal_change_unseen(),
         "state": r.state,
         "claimed_state": c.as_ref().map(|c| c.state),
         "waiting_on": c.as_ref().and_then(|c| c.waiting_on.clone()),
@@ -840,6 +896,12 @@ fn show_text(t: &Thread, ctx: &Context, archived: bool) -> String {
     let c = t.claim();
     let mut out = String::new();
     let _ = writeln!(out, "{} — {}", t.id, t.goal);
+    if t.goal_changed() {
+        let _ = writeln!(out, "first goal: {}", t.first_goal());
+    }
+    if t.goal_change_unseen() {
+        let _ = writeln!(out, "goal changed, not seen yet");
+    }
     let _ = writeln!(out, "state: {}", r.state);
     if archived {
         let _ = writeln!(out, "archived");
@@ -978,5 +1040,7 @@ fn entry_text(e: &Entry) -> String {
         ),
         Entry::Confirm => "confirm".to_string(),
         Entry::Steer { text } => format!("steer: {text}"),
+        Entry::Goal { from, to } => format!("goal: \"{from}\" → \"{to}\""),
+        Entry::GoalSeen => "goal change seen".to_string(),
     }
 }

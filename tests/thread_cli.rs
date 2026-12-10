@@ -523,3 +523,56 @@ fn goto_is_listed_in_help() {
         .success()
         .stdout(contains("goto"));
 }
+
+fn evidence_refs(t: &Value) -> Vec<String> {
+    t["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["ref"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn every_evidence_flag_takes_a_comma_separated_list() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ok(agent(home.path(), "sess-1").args([
+        "start",
+        "Ship the widgets",
+        "--evidence",
+        "pr:acme/widgets#81,pr:acme/widgets#82",
+    ]))
+    .trim()
+    .to_string();
+    ok(agent(home.path(), "sess-1").args([
+        "report",
+        &id,
+        "--state",
+        "agent-working",
+        "--evidence",
+        " ticket:1200 , ,https://github.com/acme/widgets/pull/83,",
+        "--evidence",
+        "ticket:1201",
+    ]));
+    ok(agent(home.path(), "sess-1").args([
+        "attach",
+        &id,
+        "pr:acme/widgets#84, deploy:web/9",
+        "ticket:1202",
+    ]));
+
+    assert_eq!(
+        evidence_refs(&show_json(home.path(), &id)),
+        [
+            "session:claude:sess-1",
+            "pr:acme/widgets#81",
+            "pr:acme/widgets#82",
+            "ticket:1200",
+            "pr:acme/widgets#83",
+            "ticket:1201",
+            "pr:acme/widgets#84",
+            "deploy:web/9",
+            "ticket:1202",
+        ]
+    );
+}

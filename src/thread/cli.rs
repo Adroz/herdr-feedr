@@ -116,7 +116,7 @@ pub enum ThreadCmd {
     Attach {
         id: String,
         /// pr:owner/repo#N, ticket:ID, deploy:PIPELINE/BUILD, session:KIND:ID
-        /// or a PR URL
+        /// or a PR URL; each argument may be a comma-separated list
         #[arg(required = true)]
         evidence: Vec<String>,
     },
@@ -229,7 +229,8 @@ pub struct Narrative {
     #[arg(long)]
     next: Option<String>,
     /// Evidence to attach: pr:owner/repo#N, ticket:ID, deploy:PIPELINE/BUILD,
-    /// session:KIND:ID or a PR URL; repeatable
+    /// session:KIND:ID or a PR URL; repeatable, and each value may be a
+    /// comma-separated list
     #[arg(long)]
     evidence: Vec<String>,
 }
@@ -485,10 +486,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             }
         }
         ThreadCmd::Attach { id, evidence } => {
-            let evs = evidence
-                .iter()
-                .map(|e| e.parse())
-                .collect::<Result<Vec<Evidence>>>()?;
+            let evs = parse_evidence(&evidence)?;
             let author = author(None, false)?;
             let now = clock::now()?;
             let lock = store.lock()?;
@@ -718,6 +716,18 @@ fn one_line(s: &str, what: &str) -> Result<String> {
     Ok(s.to_string())
 }
 
+/// Parse evidence arguments. Each argument is one item or a comma-separated
+/// list; items are trimmed and empty ones dropped. No evidence form, PR URLs
+/// included, contains a comma.
+fn parse_evidence(args: &[String]) -> Result<Vec<Evidence>> {
+    args.iter()
+        .flat_map(|a| a.split(','))
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::parse)
+        .collect()
+}
+
 fn check_report(id: String, state: ClaimedState, n: Narrative) -> Result<Report> {
     match state {
         ClaimedState::Parked => bail!("park a thread with `feedr thread park <id> --reason …`"),
@@ -727,11 +737,7 @@ fn check_report(id: String, state: ClaimedState, n: Narrative) -> Result<Report>
         }
         _ => {}
     }
-    let evidence = n
-        .evidence
-        .iter()
-        .map(|e| e.parse())
-        .collect::<Result<Vec<Evidence>>>()?;
+    let evidence = parse_evidence(&n.evidence)?;
     Ok(Report {
         id,
         state,

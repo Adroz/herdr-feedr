@@ -177,7 +177,7 @@ pub fn stop(store: &Store, input: impl std::io::Read) -> Result<()> {
             reasons.push(format!(
                 "You ran outward actions, and this session is on no work thread:\n{ran}\n\
                  Start one so the work shows up: `feedr thread start \"<goal>\" \
-                 --evidence <pr:owner/repo#N, …>` (it reports agent-working; report \
+                 --evidence pr:owner/repo#N[,…]` (it reports agent-working; report \
                  the real state next)."
             ));
         } else {
@@ -185,7 +185,7 @@ pub fn stop(store: &Store, input: impl std::io::Read) -> Result<()> {
             reasons.push(format!(
                 "You ran outward actions after your last `feedr thread report`:\n{ran}\n\
                  Report them on {}: `feedr thread report <id> --state <state> \
-                 --evidence <pr:owner/repo#N, …>`.",
+                 --evidence pr:owner/repo#N[,…]`.",
                 ids.join(", ")
             ));
         }
@@ -227,7 +227,8 @@ fn outward_patterns() -> Vec<String> {
 
 /// The Bash commands in a Claude Code transcript (JSONL) that match an
 /// outward-action pattern and come after the last report command that
-/// succeeded. A command whose tool result is an error counts as not run.
+/// succeeded, each once, in first-seen order. A command whose tool result
+/// is an error counts as not run.
 fn outward_after_last_report(transcript: &str, patterns: &[String]) -> Vec<String> {
     let mut commands: Vec<(String, String)> = Vec::new(); // (tool_use id, command)
     let mut failed = std::collections::HashSet::new();
@@ -264,10 +265,12 @@ fn outward_after_last_report(transcript: &str, patterns: &[String]) -> Vec<Strin
         .iter()
         .rposition(|cmd| REPORT_COMMANDS.iter().any(|p| matches(cmd, p)))
         .map_or(0, |i| i + 1);
+    let mut seen = std::collections::HashSet::new();
     ran[start..]
         .iter()
         .filter(|cmd| patterns.iter().any(|p| matches(cmd, p)))
         .map(|cmd| shorten(cmd))
+        .filter(|cmd| seen.insert(cmd.clone()))
         .collect()
 }
 

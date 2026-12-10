@@ -322,3 +322,29 @@ fn outward_action_patterns_come_from_config() {
     let why = run_stop(home.path(), "sess-1", "deploy-after-report.jsonl").expect("blocked");
     assert!(why.contains("deploy-tool run widgets"), "{why}");
 }
+
+#[test]
+fn the_stop_hook_lists_each_outward_command_once_in_first_seen_order() {
+    let home = tempfile::tempdir().unwrap();
+    let id = start(home.path(), "sess-1", "Ship the redirect fix");
+    report(home.path(), "sess-1", &id, "waiting-on-others");
+    let why = run_stop(home.path(), "sess-1", "push-and-pr-repeated.jsonl").expect("blocked");
+    let both = "git push -u origin HEAD && gh pr create --fill";
+    assert_eq!(why.matches(both).count(), 1, "{why}");
+    assert_eq!(why.matches("gh pr comment 12").count(), 1, "{why}");
+    assert!(
+        why.find(both).unwrap() < why.find("gh pr comment 12").unwrap(),
+        "{why}"
+    );
+}
+
+#[test]
+fn the_stop_hook_shows_the_evidence_list_syntax() {
+    let home = tempfile::tempdir().unwrap();
+    let why = run_stop(home.path(), "sess-1", "push-only.jsonl").expect("blocked");
+    assert!(why.contains("--evidence pr:owner/repo#N[,…]"), "{why}");
+    let id = start(home.path(), "sess-1", "Fix the redirect loop");
+    report(home.path(), "sess-1", &id, "waiting-on-others");
+    let why = run_stop(home.path(), "sess-1", "push-after-report.jsonl").expect("blocked");
+    assert!(why.contains("--evidence pr:owner/repo#N[,…]"), "{why}");
+}

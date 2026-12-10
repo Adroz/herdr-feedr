@@ -171,7 +171,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **Identity.** The author resolves like `feedr claim` (§4): `--agent` > `FEEDR_AGENT` > `herdr pane current` > `CLAUDE_CODE_SESSION_ID`. `report` fails when nothing resolves, because the session must be stamped. `start`, `note` and `park` fall back to `me`. A report attaches the reporting session to the thread as `session:<kind>:<id>` evidence.
 
-**Evidence** is written `pr:owner/repo#12`, `ticket:<id>`, `deploy:<pipeline>/<build>` or `session:<kind>:<id>`. A GitHub PR URL is accepted and stored as `pr:`.
+**Evidence** is written `pr:owner/repo#12`, `ticket:<id>`, `deploy:<pipeline>/<build>` or `session:<kind>:<id>`. A GitHub PR URL is accepted and stored as `pr:`. Every evidence argument (`--evidence` on `start` and `report`, and `attach`'s arguments) takes one item or a comma-separated list, and may be repeated: `--evidence pr:a/b#81,pr:a/b#82` is two items. Items are trimmed and empty ones dropped. No evidence form contains a comma, GitHub PR URLs included.
 
 **Verbs:**
 
@@ -242,7 +242,7 @@ A **thread** is one piece of the human's work with one goal. It owns its evidenc
 
 **Stop.** It prints `{"decision": "block", "reason": …}` (exit 0), which keeps the session going with the reason as its prompt, when either holds:
 
-- **Unreported outward action.** The transcript has a Bash command matching an outward-action pattern after the last report command (`feedr thread report`, `start` or `park`). A command whose tool result is an error counts as not run, so a failed report doesn't count. With threads, the reason lists the commands and the thread ids to report on; with none, it asks the session to `feedr thread start` one.
+- **Unreported outward action.** The transcript has a Bash command matching an outward-action pattern after the last report command (`feedr thread report`, `start` or `park`). A command whose tool result is an error counts as not run, so a failed report doesn't count. The reason lists each command once, in first-seen order, even when it matches more than one pattern or ran more than once. With threads, it names the thread ids to report on; with none, it asks the session to `feedr thread start` one. Both show the evidence syntax as `--evidence pr:owner/repo#N[,…]`.
 - **Agent working.** A thread's newest report claims `agent-working` and was written by this session. A newer report by anyone else, or any other state, clears it.
 
 Otherwise it prints nothing and the session stops. If `stop_hook_active` is true (the session is already going on because a Stop hook blocked it), it never blocks, so a session that can't report can't loop for ever. This is on purpose: the second stop goes through even though the thread may still claim agent working, and stale rule 1 (§10.4) flags it once no session is working. A transcript that can't be read is warned about on stderr and treated as empty.

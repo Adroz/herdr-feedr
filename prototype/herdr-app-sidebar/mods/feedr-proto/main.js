@@ -3,7 +3,7 @@
 //   B  sections inside Herdr's sidebar ("feedr-b") props {variant:"B", part:"feed"|"threads"}
 //   C  floating window on the shipped main layout  (mod.open feedr-proto)
 // Reads the real feed and `feedr thread list --json`, read-only. Clicks change memory only.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, props, run, home, checking, terminals, agents, nextCommand, closeOverlay } from "herdr";
 
@@ -33,7 +33,7 @@ export default class FeedrProto extends View {
   init(_p, cx) {
     const p = props() ?? {};
     this.variant = p.variant ?? "C"; this.part = p.part ?? null; this.overlay = p.overlay ?? null;
-    this.items = []; this.threads = []; this.view = "feed"; this.at = 0; this.open = null; this.note = "loading…";
+    this.items = []; this.threads = []; this.view = "feed"; this.stacked = true; this.at = 0; this.open = null; this.note = "loading…";
     this.h = cx.focus_handle();
     if (checking()) return;
     const dir = `${home()}/Library/Application Support/herdr-feedr`;
@@ -82,13 +82,13 @@ export default class FeedrProto extends View {
 
   // --- pieces --------------------------------------------------------------
   item(t, it, { boxes, section }) {
-    const sel = this.view === "feed" && this.rows()[this.at] === it, done = /x/i.test(it.state), l = this.link(it);
+    const sel = this.h.is_focused() && this.view === "feed" && this.rows()[this.at] === it, done = /x/i.test(it.state), l = this.link(it);
     const mark = boxes
       ? div().flex_none().w(22).text_color(it.state === "?" ? t.blocked : it.state === "~" ? t.working : t.dim).child(`[${it.state}]`)
       : h_flex().flex_none().size(14).mt(2).rounded_full().border(1).border_color(it.state === "?" ? t.blocked : it.state === "~" ? t.working : t.input)
           .items_center().justify_center().text_size(9).when(it.state !== " ", el => el.child(it.state === "~" ? "•" : it.state === "?" ? "?" : "✓"));
-    return v_flex().id(`it-${this.items.indexOf(it)}-${this.part}`).px(8).py(3).rounded(6).when(sel, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-      .on_click((_e, cx) => { this.view = "feed"; this.at = this.rows().indexOf(it); this.open = this.open === it ? null : it; cx.notify(); })
+    return v_flex().id(`it-${this.items.indexOf(it)}-${this.part}`).when(this.variant === "A" && !it.today, el => el.mx(6)).px(8).py(3).rounded(6).when(sel, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+      .on_click((_e, cx) => { this.h.focus(); this.view = "feed"; this.at = this.rows().indexOf(it); this.open = this.open === it ? null : it; cx.notify(); })
       .child(h_flex().gap(7).items_start()
         .child(mark.id(`ck-${this.items.indexOf(it)}-${this.part}`).on_click((_e, cx) => { it.state = NEXT[it.state] ?? " "; cx.stop_propagation(); cx.notify(); }))
         .child(div().flex_1().min_w(0).when(this.open !== it, el => el.truncate()).text_color(done ? t.dim : t.foreground).child(it.title)))
@@ -96,12 +96,16 @@ export default class FeedrProto extends View {
       .when(Boolean(it.agent), el => el.child(h_flex().id(`ag-${this.items.indexOf(it)}-${this.part}`).pl(boxes ? 29 : 21).gap(5).items_center().text_size(11).text_color(t.muted)
         .hover(s => s.text_color(t.foreground)).on_click((_e, cx) => { if (l) run("pane.focus", { terminal: l.address }); cx.stop_propagation(); })
         .child(div().size(6).rounded_full().bg(l ? t[l.status] ?? t.idle : t.unknown))
-        .child(div().truncate().child(`@${(it.agent ?? "").slice(0, 15)}… ${l ? "→ " + l.address + " (demo link)" : "· no terminal"}`))))
+        .child(div().truncate().child(l ? `${(it.agent ?? "").split(":")[0]} · ${l.status} · ${l.address} (demo link)` : `${(it.agent ?? "").split(":")[0]} · session closed · click to resume`))))
       .when(this.open === it, el => el.child(div().pl(boxes ? 29 : 21).pt(2).text_size(11).text_color(t.dim)
         .child(`${it.body} body lines · ⏎ would open the edit dialog`)));
   }
   today(t, opts) {
     const list = this.items.filter(i => i.today && !/x/i.test(i.state)); if (!list.length) return null;
+    // A: a plain group like the others (rows line up); over the cap of three, the label turns red.
+    if (this.variant === "A") return v_flex().mx(6).pb(4).border_b(1).border_color(t.border)
+      .child(div().px(8).pb(2).text_size(11).font_medium().text_color(list.length > 3 ? t.blocked : t.accent).child(list.length > 3 ? "★ Today · over 3" : "★ Today"))
+      .children(list.map(i => this.item(t, i, { ...opts, section: true })));
     return v_flex().mx(6).mb(6).p(4).rounded(8).border(1).border_color(list.length > 3 ? t.blocked : t.border)
       .child(div().px(8).pb(2).text_size(11).font_medium().text_color(t.accent).child("★ Today"))
       .children(list.map(i => this.item(t, i, { ...opts, section: true })));
@@ -114,10 +118,10 @@ export default class FeedrProto extends View {
     return out;
   }
   thread(t, th, color, { lines }) {
-    const sel = this.view === "threads" && this.rows()[this.at] === th, open = this.open === th;
+    const sel = this.h.is_focused() && this.view === "threads" && this.rows()[this.at] === th, open = this.open === th;
     const why = th.goal_change_unseen ? "goal changed" : th.reasons?.length ? th.reasons.join(" · ") : th.stale?.length ? "⚠ stale" : th.waiting_on ? `→ ${th.waiting_on}` : th.park_reason ?? "";
     return h_flex().id(`th-${th.id}-${this.part}`).mx(6).gap(8).rounded(6).when(sel, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-      .on_click((_e, cx) => { this.view = "threads"; this.at = this.rows().indexOf(th); this.open = open ? null : th; cx.notify(); })
+      .on_click((_e, cx) => { this.h.focus(); this.view = "threads"; this.at = this.rows().indexOf(th); this.open = open ? null : th; cx.notify(); })
       .child(div().flex_none().w(3).h(lines === 1 && !open ? 14 : 30).rounded(2).bg(color))
       .child(v_flex().flex_1().min_w(0).py(3)
         .child(h_flex().gap(6).child(div().flex_1().min_w(0).when(!open, el => el.truncate()).child(th.goal)).child(div().flex_none().text_size(11).text_color(t.dim).child(age(th.last_report?.at))))
@@ -140,7 +144,7 @@ export default class FeedrProto extends View {
       .child(div().id(`nx-${this.part}`).px(6).cursor_pointer().on_click(() => this.go(1)).child("›"));
   }
   heading(t, title, count, extra) {
-    return h_flex().h(30).flex_none().px(8).mx(8).gap(6).items_center().text_size(11.5).font_medium().text_color(t.dim).child(title)
+    return h_flex().h(30).flex_none().px(8).mx(this.variant === "A" ? 6 : 8).gap(6).items_center().text_size(11.5).font_medium().text_color(t.dim).child(title)
       .child(div().opacity(0.8).child(String(count))).when(Boolean(extra), el => el.child(div().text_color(t.blocked).child(extra ?? "")));
   }
   root(t) { return v_flex().id(`root-${this.part}`).size_full().text_size(13).text_color(t.foreground).track_focus(this.h).on_key_down((e, cx) => this.key(e, cx)); }
@@ -149,15 +153,29 @@ export default class FeedrProto extends View {
   // --- the three variants --------------------------------------------------
   render() {
     const t = theme(), needs = this.threads.filter(x => x.state === "waiting-on-me").length, open = this.items.filter(i => !/x/i.test(i.state)).length;
-    if (this.variant === "A") { // terminal-sidebar faithful: one column, Feed | Threads toggle, [ ] boxes, same keys
-      const tab = (id, label) => div().id(`tab-${id}`).px(10).py(3).rounded(6).cursor_pointer().when(this.view === id, el => el.bg(t.selected)).text_color(this.view === id ? t.foreground : t.dim)
+    if (this.variant === "A") { // the chosen one: own column, app-style rows. Two arrangements to compare: stacked or tabs.
+      const btn = (id, glyph, tip, act) => h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).text_color(t.dim)
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(tip).on_click(act).child(svg(`mods/workspace-chrome/${glyph}.svg`).size(15).flex_none());
+      const tools = h_flex().flex_none().gap(1)
+        .child(btn("a-add", "plus", "New item (a)", () => {}))
+        .child(btn("a-arr", "layers", this.stacked ? "Show Feed and Threads as tabs" : "Stack Threads over Feed", (_e, cx) => { this.stacked = !this.stacked; cx.notify(); }))
+        .child(btn("a-hide", "panel-right", "Hide feedr (cmd-j)", () => run("layout.hide", { id: "feedr" })));
+      const tab = (id, label) => div().id(`tab-${id}`).px(8).py(3).rounded(6).cursor_pointer().when(this.view === id, el => el.bg(t.selected)).text_color(this.view === id ? t.foreground : t.dim)
         .on_click((_e, cx) => { this.view = id; this.at = 0; cx.notify(); }).child(label);
-      return this.root(t).bg(t.chrome).border_l(1).border_color(t.border)
-        .child(h_flex().flex_none().h(46).px(8).gap(4).items_center().text_size(12).child(tab("feed", `Feed ${open}`)).child(tab("threads", `Threads ${this.threads.length}`))
-          .when(needs > 0, el => el.child(div().text_color(t.blocked).text_size(11).child(`${needs} need you`))))
-        .child(this.view === "feed" ? this.scroll("a-feed").child(this.today(t, { boxes: true }) ?? div()).children(this.feed(t, { boxes: true }))
-          : this.scroll("a-threads").children(this.threadGroups(t, { lines: 2 })))
-        .child(div().flex_none().px(10).text_size(10.5).text_color(t.dim).child(this.note || "j/k move · space cycle · ⏎ open · g go to agent · t feed/threads"))
+      const top = h_flex().flex_none().h(46).pl(8).pr(6).gap(4).items_center().justify_between().text_size(12);
+      const feedList = () => this.scroll("a-feed").child(this.today(t, { boxes: false }) ?? div()).children(this.feed(t, { boxes: false }));
+      const body = this.stacked
+        ? [top.child(div().px(8).font_medium().text_color(t.dim).text_size(11.5).child("feedr")).child(tools),
+           // Threads that need a human sit on top, always in view; the rest of the groups stay one key away (t).
+           v_flex().flex_none().max_h(300).min_h(0).child(this.heading(t, "Threads", this.threads.length, needs ? `${needs} need you` : ""))
+             .child(v_flex().id("a-th-stack").min_h(0).overflow_y_scrollbar().children(this.threadGroups(t, { lines: 1 }, ["waiting-on-me", "ready-to-close"]))),
+           div().flex_none().h(1).mt(6).bg(t.border),
+           this.heading(t, "Feed", open), feedList()]
+        : [top.child(h_flex().gap(2).child(tab("feed", `Feed ${open}`)).child(tab("threads", `Threads ${this.threads.length}`))
+             .when(needs > 0, el => el.child(div().pl(4).text_color(t.blocked).text_size(11).child(`${needs} need you`)))).child(tools),
+           this.view === "feed" ? feedList() : this.scroll("a-threads").children(this.threadGroups(t, { lines: 2 }))];
+      return this.root(t).bg(t.chrome).children(body)
+        .when(Boolean(this.note), el => el.child(div().flex_none().px(10).text_size(10.5).text_color(t.blocked).child(this.note)))
         .child(this.switcher(t));
     }
     if (this.variant === "B") { // app conventions: two more sections under Spaces and Agents, one line per row, round marks

@@ -9,7 +9,7 @@ It reads the real feed and `feedr thread list --json`, read-only; clicks change 
 
 | | Where | Needs |
 |---|---|---|
-| A · Own column | a full-height column at the right edge; Feed / Threads toggle; `[ ]` boxes and the terminal sidebar's keys | a cloned layout |
+| A · Own column (picked) | a full-height column at the right edge, app-style rows; Threads that need you stacked over the Feed, or the two as tabs (the layers button switches) | a cloned layout |
 | B · In Herdr's sidebar | two more sections (Feed, Threads) under Spaces and Agents, in the app's own style, one line per row | a cloned layout |
 | C · Floating window | a window over the shipped `main` layout, feed left, threads right, toggled by a key | nothing |
 

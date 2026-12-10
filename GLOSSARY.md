@@ -76,3 +76,19 @@ _Avoid_: Today (the feed's focus flag)
 
 **Archived**:
 A done or parked thread moved out of the view. It keeps its log and its evidence, and is no longer pulled.
+
+**Herdr app**:
+The herdr that feedr runs inside: its own window, where feedr is a mod. Its terminals run in herdr-core.
+_Avoid_: Host, standalone app, desktop herdr, herdr-core (that is what runs the app's terminals)
+
+**Terminal herdr**:
+The herdr that runs in a terminal, where feedr is a plugin. feedr leaves it at the cutover.
+_Avoid_: TUI herdr, old herdr, classic herdr
+
+**Mod**:
+The part of feedr that the Herdr app runs to draw the sidebar. It shows what feedr gives it and sends each change back to feedr; it holds no rules of its own.
+_Avoid_: Plugin (that is terminal herdr's word), extension, panel
+
+**Cutover**:
+The one move of the human's daily work from terminal herdr to the Herdr app. Until it, feedr on terminal herdr keeps working; after it, the terminal-only parts of feedr are removed.
+_Avoid_: Migration, switch-over

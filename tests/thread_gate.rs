@@ -84,10 +84,11 @@ fn fail(home: &Path, id: &str, check: &str) {
     );
 }
 
-/// A thread with a PR, claiming ready to close.
+/// A thread with a PR (open, head `abc1234def`), claiming ready to close.
 fn ready_pr_thread(home: &Path) -> String {
     let id = start(home, &["Add retry", "--evidence", "pr:acme/widgets#12"]);
     report(home, &id, "ready-to-close");
+    seed_head(home, "abc1234def");
     id
 }
 
@@ -441,6 +442,173 @@ fn a_gate_on_one_open_head_is_outdated_while_another_pr_is_open() {
         gate_outdated(home.path(), &id).as_deref(),
         Some("gate passed on aaaa111, head now bbbb222")
     );
+}
+
+/// A stack: #13 is based on #12's branch. The overseer gates on the top's
+/// head and records that the gate covers the lower head too.
+#[test]
+fn a_gate_on_the_top_of_a_stack_that_covers_the_lower_head_can_be_done() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_two_pr_thread(home.path());
+    seed_prs(
+        home.path(),
+        &[
+            ("pr:acme/widgets#12", "open", "aaaa1111"),
+            ("pr:acme/widgets#13", "open", "bbbb2222"),
+        ],
+    );
+    for check in ["fresh-eyes", "verify"] {
+        gate(
+            home.path(),
+            &id,
+            check,
+            "pass",
+            &[
+                "--sha", "bbbb2222", "--covers", "aaaa1111", "--report", "/r/p.md",
+            ],
+        );
+    }
+    assert_eq!(gate_outdated(home.path(), &id), None);
+    confirm(home.path(), &id);
+    ok(me(home.path()).args(["done", "--dry-run", &id]));
+    ok(me(home.path()).args(["done", &id]));
+    assert_eq!(show(home.path(), &id)["state"], "done");
+}
+
+/// The lower PR moved on after the gate: its new head isn't covered.
+#[test]
+fn a_gate_that_covers_an_older_head_of_the_lower_pr_is_outdated() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_two_pr_thread(home.path());
+    seed_prs(
+        home.path(),
+        &[
+            ("pr:acme/widgets#12", "open", "aaaa9999"),
+            ("pr:acme/widgets#13", "open", "bbbb2222"),
+        ],
+    );
+    gate(
+        home.path(),
+        &id,
+        "verify",
+        "pass",
+        &[
+            "--sha", "bbbb2222", "--covers", "aaaa1111", "--report", "/r/p.md",
+        ],
+    );
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on bbbb222, head now aaaa999")
+    );
+    confirm_fails(home.path(), &id, "head now aaaa999");
+}
+
+/// Two open PRs that aren't one stack: nothing covers the other head.
+#[test]
+fn two_unrelated_open_prs_leave_a_gate_on_either_head_outdated() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_two_pr_thread(home.path());
+    seed_prs(
+        home.path(),
+        &[
+            ("pr:acme/widgets#12", "open", "aaaa1111"),
+            ("pr:acme/widgets#13", "open", "bbbb2222"),
+        ],
+    );
+    pass(home.path(), &id, "fresh-eyes", "bbbb2222");
+    pass(home.path(), &id, "verify", "bbbb2222");
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on bbbb222, head now aaaa111")
+    );
+    confirm_fails(home.path(), &id, "head now aaaa111");
+}
+
+/// Every check in the round must cover a lower head, not just one of them.
+#[test]
+fn a_lower_head_covered_by_only_one_check_is_outdated() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_two_pr_thread(home.path());
+    seed_prs(
+        home.path(),
+        &[
+            ("pr:acme/widgets#12", "open", "aaaa1111"),
+            ("pr:acme/widgets#13", "open", "bbbb2222"),
+        ],
+    );
+    pass(home.path(), &id, "fresh-eyes", "bbbb2222");
+    gate(
+        home.path(),
+        &id,
+        "verify",
+        "pass",
+        &[
+            "--sha", "bbbb2222", "--covers", "aaaa1111", "--report", "/r/p.md",
+        ],
+    );
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on bbbb222, head now aaaa111")
+    );
+}
+
+/// A gate must sit on an open head: covering every open head from some
+/// other SHA doesn't count.
+#[test]
+fn a_gate_that_covers_every_open_head_but_sits_on_none_is_outdated() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    seed_head(home.path(), "aaaa1111");
+    gate(
+        home.path(),
+        &id,
+        "verify",
+        "pass",
+        &[
+            "--sha", "cccc3333", "--covers", "aaaa1111", "--report", "/r/p.md",
+        ],
+    );
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on cccc333, which is no open PR's head")
+    );
+}
+
+/// A PR whose facts have no head commit is open with an unknown head.
+#[test]
+fn a_pr_with_facts_but_no_head_leaves_the_gate_outdated() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    let dir = common::config_dir(home.path()).join("threads");
+    let cache = json!({
+        "sources": {"github": {"fetched_at": NOW}},
+        "entries": {"pr:acme/widgets#12": {
+            "source": "github", "fetched_at": NOW,
+            "facts": [{"fact": "pr", "state": "open", "draft": false}],
+        }},
+    });
+    std::fs::write(dir.join("facts.cache.json"), cache.to_string()).unwrap();
+    pass(home.path(), &id, "verify", "abc1234");
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on abc1234, PR acme/widgets#12 head unknown (unverified)")
+    );
+}
+
+/// A PR with no facts entry (never pulled, or its source unverified) is
+/// open with an unknown head, so no gate covers it.
+#[test]
+fn a_pr_with_no_facts_entry_leaves_the_gate_outdated() {
+    let home = tempfile::tempdir().unwrap();
+    let id = ready_pr_thread(home.path());
+    let cache = common::config_dir(home.path()).join("threads/facts.cache.json");
+    std::fs::remove_file(cache).unwrap();
+    pass(home.path(), &id, "verify", "abc1234");
+    assert_eq!(
+        gate_outdated(home.path(), &id).as_deref(),
+        Some("gate passed on abc1234, PR acme/widgets#12 head unknown (unverified)")
+    );
+    confirm_fails(home.path(), &id, "head unknown");
 }
 
 #[test]

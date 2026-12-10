@@ -44,6 +44,7 @@ fn gate(t: &mut Thread, check: GateCheck, outcome: GateOutcome, mins: i64, note:
             outcome,
             sha: Some("abc1234def".into()),
             diff_hash: None,
+            covers: Vec::new(),
             report,
             reason,
         },

@@ -76,15 +76,32 @@ feedr thread show fix-auth --json
 **1. Find the diff and the SHA to gate on.** From the thread's evidence: its PRs, a pushed
 branch, or uncommitted work in an attached worktree (the scratch dir or the session's working
 dir; hash it with `git diff HEAD | git hash-object --stdin`). Read each PR's state in `facts`
-(`show --json`). Only open PRs' heads can make a passed gate outdated, and the gate's SHA must
-match every open PR's head:
+(`show --json`). Only open PRs' heads can make a passed gate outdated. The gate's SHA must be
+one open PR's head (the top of a stack), and each other open head must be listed with
+`--covers` on every check. A PR with no facts yet (never pulled, or GitHub unverified) has an
+unknown head, and so does an open PR whose facts have no head. So does a merged PR the facts
+don't know yet: no gate passes until the facts come in (they refresh on the next pull).
 
-| The thread's PRs | Review | Record `--sha` |
+| The thread's PRs | Review | Record |
 |---|---|---|
-| One open (any others merged or closed) | that PR's diff (`gh pr diff`) | its head (`gh pr view --json headRefOid`) |
-| All merged or closed | the merged work on the base branch | the newest merge commit (`gh pr view --json mergeCommit`); with none merged, the base branch's head |
-| Several open, with different heads | don't gate | record `verify` `blocked` on the newest open head, with `--reason "several open PRs: merge or close all but one, then report again"` |
-| None | the branch or the uncommitted work | the branch's head commit, or `--diff-hash` |
+| One open (any others merged or closed) | that PR's diff (`gh pr diff`), plus the diff of each merged PR of the thread that no earlier passed round reviewed (when unsure, review every merged PR of the thread) | `--sha` its head (`gh pr view --json headRefOid`) |
+| Several open, one stack | the whole stack: `git diff <base of bottom>...<top head>`, plus merged PRs as in the row above | `--sha` the top's head, and `--covers <head>` once for each lower open PR |
+| Several open, not one stack | don't gate | `verify` `blocked` on the newest open head, with `--reason "several open PRs that aren't one stack: stack them, or move all but one to other threads, then report again"` |
+| All merged or closed | the merged work on the base branch | `--sha` the newest merge commit (`gh pr view --json mergeCommit`); with none merged, the base branch's head |
+| None | the branch or the uncommitted work | `--sha` the branch's head commit, or `--diff-hash` |
+
+Never ask the human to merge a PR so the gate can pass: merged code must be gated first.
+
+**Is it one stack?** Read each open PR's branches (`gh pr view <n> --json baseRefName,headRefName,headRefOid`).
+They are one stack when they form one chain: the bottom's base is outside the thread, each
+other PR's base is the head branch of the PR below it, and one PR (the top) is no PR's base.
+Then check every lower head is in the top's history (`git merge-base --is-ancestor <lower head> <top head>`
+exits 0). If that fails, a lower PR moved on after the top was built: record `fresh-eyes` `fail` with
+a report that says so, and send it to the agent (step 5) to rebase the stack and report again.
+
+```sh
+feedr thread gate fix-auth --check fresh-eyes --outcome pass --sha bbb2222 --covers aaa1111 --report /tmp/fix-auth-fresh-eyes.md
+```
 
 **2. Pick the checks.**
 
@@ -141,7 +158,10 @@ with the findings; don't send it again.
 
 On `confirm` (or when the human tells you to confirm, after you ran
 `feedr thread confirm fix-auth` for them; `confirm` refuses until the current gate passed as
-`done` needs):
+`done` needs).
+
+Ignore a `confirm` event whose `by` is your own session (`claude:<your session id>`): you
+already ran Close when you confirmed for the human, and a second Close fails on the done thread.
 
 1. Check that `done` would succeed:
 
@@ -156,18 +176,23 @@ On `confirm` (or when the human tells you to confirm, after you ran
 3. Type `/retro` into it and wait for it to finish (up to 30 minutes):
 
    ```sh
-   herdr agent prompt w1:p7 "/retro Write your findings to <scratch_dir>/retro.md and append them under a '## fix-auth' heading to <findings_queue>." --wait --timeout 1800000
+   herdr agent prompt w1:p7 "/retro Write your findings to <scratch_dir>/retro.md and append them under a '## fix-auth' heading to <findings_queue>. Don't push, open PRs or run feedr thread report during the retro." --wait --timeout 1800000
    ```
 
    Leave out the scratch-dir part when the thread has none. If herdr answers `agent_blocked`
    or the wait times out, stop and tell the human; don't close the pane.
 4. Check the files were written. If not, save the agent's output yourself
    (`herdr agent read w1:p7 --source recent --lines 200`) into the same places.
-5. Mark the thread done, and only when that succeeds close the pane:
+5. Mark the thread done, and only when that succeeds close the pane. The pane id in the
+   `confirm` event can be up to 30 minutes old, so look the agent's pane up again first: take
+   the pane whose `agent_session.value` is the agent's session id from `herdr agent list` (or
+   from your latest `agent_status` for that session). With no pane for that session, close
+   nothing.
 
    ```sh
    feedr thread done fix-auth
-   herdr pane close w1:p7
+   herdr agent list | jq -r '.result.agents[] | select(.agent_session.value=="<session id>") | .pane_id'
+   herdr pane close <the pane id that printed>
    ```
 
    If `done` fails, leave the pane open and tell the human what it says is missing (the retro

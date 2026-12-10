@@ -172,7 +172,9 @@ already ran Close when you confirmed for the human, and a second Close fails on 
    If it fails, stop: leave the pane open and tell the human the reason it prints (a new
    report since the confirm, red CI, a conflict, an outdated gate). Don't run `/retro`.
 2. Find the agent's pane now, not from the `confirm` event (its pane id can be up to 30
-   minutes old): the pane whose `agent_session.value` is the agent's session id.
+   minutes old): the pane whose `agent_session.value` is the agent's session id. With several
+   sessions on the thread (the event lists them newest first), use the newest one with a live
+   pane.
 
    ```sh
    herdr agent list | jq -r '.result.agents[] | select(.agent_session.value=="<session id>") | .pane_id'
@@ -186,10 +188,17 @@ already ran Close when you confirmed for the human, and a second Close fails on 
    ```
 
    Look for another thread, not parked, with an `evidence` entry whose `ref` is
-   `session:claude:<session id>` (the list leaves out done threads). If there is one, the agent is still busy there: run `feedr thread done fix-auth`, skip the
-   retro, leave the pane open, and tell the human which threads keep it open. Ask for the retro
-   when the last of them closes.
+   `session:claude:<session id>` (the list leaves out done threads). If there is one, the agent
+   is still busy there: run `feedr thread done fix-auth`, skip the retro, leave the pane open,
+   tell the human which threads keep it open, and note `fix-auth` as a **deferred retro** for
+   that session. When the session's last open thread closes through Close, include every
+   deferred id in its retro. When it instead ends parked (a `report` event with state
+   `parked`) and the session holds no other open thread, run steps 4 and 5 for the deferred
+   ids alone, then close the pane as in step 6 without `done`.
 4. Type `/retro` into the pane and wait for it to finish (up to 30 minutes):
+
+   With deferred retros for this session, name every id in the prompt and ask for one heading
+   per id (`## fix-auth`, `## fix-login`).
 
    ```sh
    herdr agent prompt w1:p7 "/retro Write your findings to <scratch_dir>/retro.md and append them under a '## fix-auth' heading to <findings_queue>. Don't push, open PRs or run feedr thread report during the retro." --wait --timeout 1800000
@@ -199,7 +208,9 @@ already ran Close when you confirmed for the human, and a second Close fails on 
    or the wait times out, stop and tell the human; don't close the pane.
 5. Check the files were written. If not, save the agent's output yourself
    (`herdr agent read w1:p7 --source recent --lines 200`) into the same places.
-6. Mark the thread done, and only when that succeeds close the pane from step 2:
+6. Mark the thread done, and only when that succeeds close the pane from step 2. Run the
+   step 3 check again first: the retro can take 30 minutes, and new work may have started
+   in the pane. If the session now holds another open thread, leave the pane open.
 
    ```sh
    feedr thread done fix-auth

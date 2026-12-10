@@ -1,0 +1,3 @@
+{ "place": "none", "focusable": true, "title": "feedr",
+  "overlay": { "kind": "window", "width": 780, "height": 540 },
+  "palette": [{ "title": "feedr: toggle floating window", "command": "mod.open", "args": { "name": "feedr-proto" }, "words": "feed threads todo" }] }

@@ -35,4 +35,3 @@ Also seen:
   `~/.config/herdr-feedr/`. feedr needs to tell the mod (a `--json` on `feedr list`, or a paths command).
 - `feedr list` has no `--json`; the prototype parses the markdown itself. `feedr thread list --json` was enough for threads.
 - A `mod.open` overlay is not kept across a restart; a kept window needs `openOverlay({kind: "window", key, keep: true})`.
-- `watchFolder` on the feedr config dir fired on feed and thread writes.

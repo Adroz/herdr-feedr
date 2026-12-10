@@ -332,6 +332,20 @@ fn the_overseer_close_checks_other_open_threads_and_the_pane_before_the_retro() 
     );
 }
 
+/// A thread closed while its session had other open threads keeps its retro
+/// for later, and the pane is checked again after the retro's long wait.
+#[test]
+fn the_overseer_close_keeps_deferred_retros_and_checks_again_before_closing() {
+    let close = overseer_close();
+    for must in [
+        "deferred retro",
+        "ends parked",
+        "Run the\n   step 3 check again first",
+    ] {
+        assert!(close.contains(must), "Close must say: {must}");
+    }
+}
+
 /// A push or a report during the retro opens a new round, and `done` then
 /// refuses.
 #[test]

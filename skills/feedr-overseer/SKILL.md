@@ -171,9 +171,25 @@ already ran Close when you confirmed for the human, and a second Close fails on 
 
    If it fails, stop: leave the pane open and tell the human the reason it prints (a new
    report since the confirm, red CI, a conflict, an outdated gate). Don't run `/retro`.
-2. Take the working agent's pane from `agents`. With no live pane, skip to step 5 and note that
-   no retro ran.
-3. Type `/retro` into it and wait for it to finish (up to 30 minutes):
+2. Find the agent's pane now, not from the `confirm` event (its pane id can be up to 30
+   minutes old): the pane whose `agent_session.value` is the agent's session id.
+
+   ```sh
+   herdr agent list | jq -r '.result.agents[] | select(.agent_session.value=="<session id>") | .pane_id'
+   ```
+
+   With no pane, run `feedr thread done fix-auth`, close nothing, and note that no retro ran.
+3. Check the session holds no other open thread: one session can work on several.
+
+   ```sh
+   feedr thread list --json
+   ```
+
+   Look for another thread, not parked, with an `evidence` entry whose `ref` is
+   `session:claude:<session id>` (the list leaves out done threads). If there is one, the agent is still busy there: run `feedr thread done fix-auth`, skip the
+   retro, leave the pane open, and tell the human which threads keep it open. Ask for the retro
+   when the last of them closes.
+4. Type `/retro` into the pane and wait for it to finish (up to 30 minutes):
 
    ```sh
    herdr agent prompt w1:p7 "/retro Write your findings to <scratch_dir>/retro.md and append them under a '## fix-auth' heading to <findings_queue>. Don't push, open PRs or run feedr thread report during the retro." --wait --timeout 1800000
@@ -181,18 +197,13 @@ already ran Close when you confirmed for the human, and a second Close fails on 
 
    Leave out the scratch-dir part when the thread has none. If herdr answers `agent_blocked`
    or the wait times out, stop and tell the human; don't close the pane.
-4. Check the files were written. If not, save the agent's output yourself
+5. Check the files were written. If not, save the agent's output yourself
    (`herdr agent read w1:p7 --source recent --lines 200`) into the same places.
-5. Mark the thread done, and only when that succeeds close the pane. The pane id in the
-   `confirm` event can be up to 30 minutes old, so look the agent's pane up again first: take
-   the pane whose `agent_session.value` is the agent's session id from `herdr agent list` (or
-   from your latest `agent_status` for that session). With no pane for that session, close
-   nothing.
+6. Mark the thread done, and only when that succeeds close the pane from step 2:
 
    ```sh
    feedr thread done fix-auth
-   herdr agent list | jq -r '.result.agents[] | select(.agent_session.value=="<session id>") | .pane_id'
-   herdr pane close <the pane id that printed>
+   herdr pane close w1:p7
    ```
 
    If `done` fails, leave the pane open and tell the human what it says is missing (the retro

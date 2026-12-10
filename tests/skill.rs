@@ -312,6 +312,26 @@ fn the_overseer_close_looks_the_pane_up_again_before_closing_it() {
     );
 }
 
+/// One session can hold several threads: Close must not retro or close the
+/// pane of a session still working on another open thread, and it looks the
+/// pane up once, before the retro.
+#[test]
+fn the_overseer_close_checks_other_open_threads_and_the_pane_before_the_retro() {
+    let close = overseer_close();
+    let lookup = first_command(close, "herdr agent list", None);
+    let others = first_command(close, "feedr thread list --json", None);
+    let retro = first_command(close, "herdr agent prompt", None);
+    assert!(
+        lookup < retro && others < retro,
+        "Close must look the pane up and check the session's other threads before /retro"
+    );
+    assert!(
+        close.contains("skip the\n   retro, leave the pane open")
+            || close.contains("skip the retro, leave the pane open"),
+        "Close must keep the pane of a session with other open threads"
+    );
+}
+
 /// A push or a report during the retro opens a new round, and `done` then
 /// refuses.
 #[test]

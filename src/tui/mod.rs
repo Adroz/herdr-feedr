@@ -332,7 +332,7 @@ mod tests {
     use super::*;
 
     /// The bug this guards: an editor invoked from the sidebar (the `e` key)
-    /// is free to clobber the terminal title, and `find_sidebar_pane`'s exact
+    /// is free to clobber the terminal title, and `dock`'s exact
     /// match against `dock::PANE_TITLE_MARKER` then fails on the next
     /// `--dock`, opening a duplicate pane. Both the startup path (`run`) and
     /// the editor-resume path in `event_loop` must re-assert the same two

@@ -61,7 +61,7 @@ A ratatui TUI in a herdr plugin pane, docked with the herdr-beads pattern: open 
 
 - The pane is **per-tab** (at the configured edge of the tab's pane grid; herdr's own sidebar is app chrome and can sit further out).
 - `auto_dock = false` by default; `true` docks the sidebar on every `tab.created`.
-- The launcher is idempotent (reopen ≡ focus), which also recovers the pane after a herdr server restart (plugin panes revive as plain shells).
+- The launcher (`open-feedr`, `feedr sidebar --dock`) is idempotent per tab (reopen ≡ focus), which also recovers the pane after a herdr server restart (plugin panes revive as plain shells). The tab is the focused pane's in `pane list`: if it already has a sidebar, that one is focused; otherwise a new one docks there. A sidebar in another tab is never focused or moved (focusing it would switch the visible tab).
 
 Rendering: sections as headers; one line per item — state glyph + title, ellipsized under ~20 cols; agent-linked items show an `@agent` sub-line with a **live status glyph** (working/blocked/done from herdr socket events — display only, never written to the file).
 
@@ -82,7 +82,7 @@ Interactions:
 - **Broom button** runs a sweep (§2a).
 - **Bottom-pinned `Done (n)` row**: click opens a read-only modal viewing the `# Done` archive.
 - **File button**: view the feed internally (plaintext modal, read-only) or open it externally in `$EDITOR`.
-- **`toggle-feedr`** plugin action (user-bindable) fully closes/opens the sidebar.
+- **`toggle-feedr`** plugin action (user-bindable, `feedr sidebar --toggle`) fully closes the focused tab's sidebar, or opens one there like the launcher. Other tabs' sidebars are left alone.
 - Refresh is automatic: file-watch on the feed + socket event subscription. No refresh key. The sidebar never steals focus on open.
 
 Additions ([#22](https://github.com/Adroz/herdr-feedr/issues/22)):

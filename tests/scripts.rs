@@ -79,11 +79,12 @@ fn open_feedr_docks_through_feedr_on_the_configured_side_and_width() {
 }
 
 #[test]
-fn open_feedr_focuses_a_sidebar_already_open_in_another_workspace() {
+fn open_feedr_focuses_the_sidebar_already_in_the_focused_tab() {
     let home = tempfile::tempdir().unwrap();
     let list = pane_list(&[
+        ("w1:p8", "w1:t5", "feedr-sidebar", false),
         ("w1:p1", "w1:t1", "vim", true),
-        ("w2:p3", "w2:t4", "feedr-sidebar", false),
+        ("w1:p3", "w1:t1", "feedr-sidebar", false),
     ]);
     let herdr = FakeHerdrBin::new(home.path(), &[("'pane list'*", Some(&list))]);
     let socket = FakeHerdrSocket::start();
@@ -93,13 +94,54 @@ fn open_feedr_focuses_a_sidebar_already_open_in_another_workspace() {
         .success();
 
     assert_eq!(herdr.calls(), ["pane list"], "nothing new opened");
-    assert_eq!(socket.requests(), [r#"pane.focus {"pane_id":"w2:p3"}"#]);
+    assert_eq!(socket.requests(), [r#"pane.focus {"pane_id":"w1:p3"}"#]);
+}
+
+/// A sidebar is per tab: one open in another tab is neither focused (that
+/// would switch the visible tab) nor moved; the focused tab gets its own.
+#[test]
+fn open_feedr_docks_into_the_focused_tab_when_only_another_tab_has_a_sidebar() {
+    let home = tempfile::tempdir().unwrap();
+    write_config(home.path(), "[sidebar]\nside = \"right\"\n");
+    let list = pane_list(&[
+        ("w1:p8", "w1:t5", "feedr-sidebar", false),
+        ("w2:p3", "w2:t4", "feedr-sidebar", false),
+        ("w1:p1", "w1:t1", "vim", true),
+    ]);
+    let herdr = FakeHerdrBin::new(
+        home.path(),
+        &[
+            ("'pane list'*", Some(&list)),
+            ("'plugin pane open'*", Some(OPENED)),
+        ],
+    );
+    let socket = FakeHerdrSocket::start();
+
+    script("open-feedr.sh", home.path(), &herdr, &socket)
+        .assert()
+        .success();
+
+    assert_eq!(
+        herdr.calls(),
+        [
+            "pane list",
+            "plugin pane open --plugin herdr-feedr --entrypoint feedr-sidebar \
+             --placement split --direction right --target-pane w1:p1",
+            "pane resize --direction right --amount 0.18 --pane w1:p10",
+            "pane layout --pane w1:p10",
+        ]
+    );
+    assert!(
+        socket.requests().is_empty(),
+        "no other tab's sidebar focused"
+    );
 }
 
 #[test]
-fn toggle_feedr_closes_an_open_sidebar() {
+fn toggle_feedr_closes_the_sidebar_in_the_focused_tab() {
     let home = tempfile::tempdir().unwrap();
     let list = pane_list(&[
+        ("w1:p8", "w1:t5", "feedr-sidebar", false),
         ("w1:p1", "w1:t1", "vim", true),
         ("w1:p3", "w1:t1", "feedr-sidebar", false),
     ]);
@@ -111,6 +153,39 @@ fn toggle_feedr_closes_an_open_sidebar() {
         .success();
 
     assert_eq!(herdr.calls(), ["pane list", "plugin pane close w1:p3"]);
+}
+
+#[test]
+fn toggle_feedr_opens_a_sidebar_in_the_focused_tab_when_only_another_tab_has_one() {
+    let home = tempfile::tempdir().unwrap();
+    write_config(home.path(), "[sidebar]\nside = \"right\"\n");
+    let list = pane_list(&[
+        ("w1:p8", "w1:t5", "feedr-sidebar", false),
+        ("w1:p1", "w1:t1", "vim", true),
+    ]);
+    let herdr = FakeHerdrBin::new(
+        home.path(),
+        &[
+            ("'pane list'*", Some(&list)),
+            ("'plugin pane open'*", Some(OPENED)),
+        ],
+    );
+    let socket = FakeHerdrSocket::start();
+
+    script("toggle-feedr.sh", home.path(), &herdr, &socket)
+        .assert()
+        .success();
+
+    assert_eq!(
+        herdr.calls(),
+        [
+            "pane list",
+            "plugin pane open --plugin herdr-feedr --entrypoint feedr-sidebar \
+             --placement split --direction right --target-pane w1:p1",
+            "pane resize --direction right --amount 0.18 --pane w1:p10",
+            "pane layout --pane w1:p10",
+        ]
+    );
 }
 
 #[test]
@@ -134,8 +209,7 @@ fn toggle_feedr_opens_a_docked_sidebar_when_none_is_open() {
     assert_eq!(
         herdr.calls(),
         [
-            "pane list", // toggle's own check
-            "pane list", // feedr sidebar --dock's
+            "pane list",
             "plugin pane open --plugin herdr-feedr --entrypoint feedr-sidebar \
              --placement split --direction right --target-pane w1:p1",
             "pane neighbor --direction left --pane w1:p10",

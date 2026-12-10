@@ -24,8 +24,10 @@
 # around. Each workspace's active tab is snapshotted up front and restored at the end,
 # the focused workspace last so it stays in front.
 #
-# Pane discovery matches the terminal title the sidebar sets on startup — same approach
-# and same sed-over-sorted-JSON parsing as toggle-feedr.sh (see its header for why).
+# Pane discovery matches the terminal title the sidebar sets on startup (dock.rs's
+# PANE_TITLE_MARKER) in `herdr pane list`: herdr has no `plugin pane list`. `pane list`
+# prints one JSON line with alphabetically-sorted keys, so within each pane object
+# "pane_id" precedes "terminal_title_stripped" and a sed/grep pass is enough.
 set -euo pipefail
 
 herdr_bin="${HERDR_BIN_PATH:-herdr}"

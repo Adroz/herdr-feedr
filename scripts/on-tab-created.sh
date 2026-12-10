@@ -3,8 +3,7 @@
 # resolved config has `[sidebar] auto_dock = true`, dock a feedr-sidebar pane into the
 # JUST-CREATED tab. Idempotent per tab: a sidebar pane already open in THAT tab is a
 # no-op (see dock.rs's `auto_dock_for_tab`); a sidebar pane open in some OTHER tab does
-# NOT count — this is deliberately scoped per-tab, unlike the `open-feedr` action's
-# workspace-wide idempotency check.
+# NOT count (the same per-tab rule as the `open-feedr` action).
 #
 # Mechanism (verified against a live herdr 0.9.0 install, `herdr api schema --json` and
 # herdr.dev/docs/plugins): manifest-level `[[events]]` hooks are real in 0.9.0 --
@@ -19,8 +18,7 @@
 # env vars for common ids "when available") for an event hook tied to a tab, alongside
 # the fuller HERDR_PLUGIN_EVENT_JSON payload. We prefer the direct var; if a future herdr
 # version stops setting it for this event, fall back to pulling "tab_id" out of the event
-# JSON (same string-scrape style as toggle-feedr.sh uses for `pane list`, to
-# avoid a jq/python dependency).
+# JSON (a sed string-scrape, to avoid a jq/python dependency).
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"

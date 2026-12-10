@@ -91,9 +91,14 @@ enum Cmd {
     },
     /// Launch the sidebar TUI in this terminal
     Sidebar {
-        /// Dock a sidebar pane into herdr (idempotent open-or-focus), then exit
-        #[arg(long)]
+        /// Dock a sidebar pane into the focused herdr tab (idempotent
+        /// open-or-focus), then exit
+        #[arg(long, conflicts_with = "toggle")]
         dock: bool,
+        /// Close the focused herdr tab's sidebar pane if it has one,
+        /// otherwise dock one into it, then exit
+        #[arg(long)]
+        toggle: bool,
     },
     /// Launch the work threads pane in this terminal (SPEC §10.2)
     Threads,
@@ -257,12 +262,17 @@ pub fn run() -> Result<()> {
             .map(PathBuf::from),
         &config::default_config_dir(),
     );
-    if let Cmd::Sidebar { dock } = &command {
+    if let Cmd::Sidebar { dock, toggle } = &command {
         let cfg = config::load_sidebar_config(&config::default_config_dir());
-        if *dock {
+        if *dock || *toggle {
             let mut runner = crate::tui::dock::HerdrCli::from_env();
             let mut client = crate::tui::socket::UnixSocketClient::from_env();
-            let msg = crate::tui::dock::dock(&mut runner, &mut client, &cfg)?;
+            let launch = if *toggle {
+                crate::tui::dock::toggle
+            } else {
+                crate::tui::dock::dock
+            };
+            let msg = launch(&mut runner, &mut client, &cfg)?;
             println!("{msg}");
             return Ok(());
         }

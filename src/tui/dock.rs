@@ -45,29 +45,75 @@ impl Runner for HerdrCli {
     }
 }
 
-/// Idempotent dock launcher (spec §3, beads pattern): sidebar pane already
-/// open → focus it (reopen ≡ focus, which also recovers after a herdr server
-/// restart); otherwise split beside the focused pane → swap-walk to the edge
-/// → shrink.
+/// Idempotent dock launcher (spec §3, beads pattern). A sidebar is per tab,
+/// and the tab is the focused pane's (`pane list` marks exactly one pane
+/// focused, so this holds when run from a plugin action or keybinding too):
+/// a sidebar pane already open in that tab → focus it (reopen ≡ focus,
+/// which also recovers after a herdr server restart); otherwise split beside
+/// the focused pane → swap-walk to the edge → shrink. A sidebar in another
+/// tab is never focused or moved: focusing it would switch the visible tab.
 pub fn dock(runner: &mut dyn Runner, herdr: &mut dyn Herdr, cfg: &SidebarConfig) -> Result<String> {
     let list = runner.run(&["pane", "list"])?;
-    if let Some(pane_id) = find_sidebar_pane(&list) {
-        herdr.focus_pane(&pane_id)?;
+    let focused = FocusedTab::from_list(&list)
+        .context("no focused pane found in `herdr pane list` to dock the sidebar beside")?;
+    if let Some(pane_id) = &focused.sidebar {
+        herdr.focus_pane(pane_id)?;
         return Ok(format!("focused existing sidebar pane {pane_id}"));
     }
-    let target_pane = focused_pane_id(&list)
-        .context("no focused pane found in `herdr pane list` to dock the sidebar beside")?;
-    let pane_id = open_split_dock(runner, cfg, &target_pane, false)?;
+    let pane_id = open_split_dock(runner, cfg, &focused.pane_id, false)?;
     size_sidebar(runner, herdr, cfg, &pane_id);
     Ok(format!("opened sidebar pane {pane_id}"))
+}
+
+/// The `toggle-feedr` action: close the focused tab's sidebar pane if it has
+/// one, otherwise `dock()` one into it. Sidebars in other tabs are left alone.
+pub fn toggle(
+    runner: &mut dyn Runner,
+    herdr: &mut dyn Herdr,
+    cfg: &SidebarConfig,
+) -> Result<String> {
+    let list = runner.run(&["pane", "list"])?;
+    let focused = FocusedTab::from_list(&list)
+        .context("no focused pane found in `herdr pane list` to toggle the sidebar in")?;
+    if let Some(pane_id) = &focused.sidebar {
+        runner.run(&["plugin", "pane", "close", pane_id])?;
+        return Ok(format!("closed sidebar pane {pane_id}"));
+    }
+    let pane_id = open_split_dock(runner, cfg, &focused.pane_id, false)?;
+    size_sidebar(runner, herdr, cfg, &pane_id);
+    Ok(format!("opened sidebar pane {pane_id}"))
+}
+
+/// The focused pane and the sidebar pane in the same tab, if any, from one
+/// `pane list`.
+struct FocusedTab {
+    pane_id: String,
+    sidebar: Option<String>,
+}
+
+impl FocusedTab {
+    fn from_list(pane_list_stdout: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(pane_list_stdout).ok()?;
+        let result = v.get("result").unwrap_or(&v);
+        let entries = result_entries(result);
+        let focused = entries
+            .iter()
+            .find(|e| e.get("focused").and_then(Value::as_bool) == Some(true))?;
+        let pane_id = focused.get("pane_id")?.as_str()?.to_string();
+        let tab = focused.get("tab_id").and_then(Value::as_str);
+        let sidebar = entries
+            .iter()
+            .filter(|e| e.get("tab_id").and_then(Value::as_str) == tab)
+            .find_map(|e| sidebar_pane_id(e));
+        Some(FocusedTab { pane_id, sidebar })
+    }
 }
 
 /// Plan 3: idempotent auto-dock for herdr-plugin.toml's `tab.created`
 /// `[[events]]` hook. Scoped to the ONE tab named by `tab_id` (the just-
 /// created tab, per herdr's `HERDR_TAB_ID` event-hook context — see
 /// scripts/on-tab-created.sh) — a sidebar pane open in some OTHER tab does
-/// not satisfy this, unlike the workspace-wide `dock()` used by the
-/// open-feedr action. A pane already docked in this tab is left alone
+/// not satisfy this (as for the open-feedr action's `dock()`). A pane already docked in this tab is left alone
 /// (no-op — this fires unattended, so it deliberately does not steal focus
 /// the way the user-initiated `dock()`/`herdr.focus_pane` path does).
 pub fn auto_dock_for_tab(
@@ -466,12 +512,6 @@ fn focused_pane_id(pane_list_stdout: &str) -> Option<String> {
             None
         }
     })
-}
-
-fn find_sidebar_pane(pane_list_stdout: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(pane_list_stdout).ok()?;
-    let result = v.get("result").unwrap_or(&v);
-    result_entries(result).into_iter().find_map(sidebar_pane_id)
 }
 
 /// A pane entry's id, if its title is exactly the running sidebar's marker.
@@ -1131,16 +1171,37 @@ mod tests {
     }
 
     #[test]
-    fn dock_focuses_existing_sidebar_pane() {
+    fn dock_focuses_the_sidebar_already_in_the_focused_tab() {
         let list = r#"{"id":"cli:pane:list","result":{"panes":[
-            {"pane_id":"w1:p2","terminal_title_stripped":"vim"},
-            {"pane_id":"w1:p3","terminal_title_stripped":"feedr-sidebar"}]}}"#;
+            {"pane_id":"w1:p8","tab_id":"w1:t5","terminal_title_stripped":"feedr-sidebar"},
+            {"pane_id":"w1:p2","tab_id":"w1:t1","terminal_title_stripped":"vim","focused":true},
+            {"pane_id":"w1:p3","tab_id":"w1:t1","terminal_title_stripped":"feedr-sidebar"}]}}"#;
         let mut runner = FakeRunner::new(vec![Ok(list.into())]);
         let mut herdr = FakeHerdr::default();
         let msg = dock(&mut runner, &mut herdr, &cfg(Side::Left)).unwrap();
         assert!(msg.contains("focused"));
         assert_eq!(herdr.log.borrow().as_slice(), ["focus_pane w1:p3"]);
         assert_eq!(runner.calls, ["pane list"]); // idempotent: nothing opened
+    }
+
+    /// A sidebar is per tab: one open only in another tab is neither
+    /// focused nor moved; the focused tab gets its own.
+    #[test]
+    fn dock_opens_a_sidebar_in_the_focused_tab_when_only_another_tab_has_one() {
+        let list = r#"{"id":"cli:pane:list","result":{"panes":[
+            {"pane_id":"w1:p8","tab_id":"w1:t5","terminal_title_stripped":"feedr-sidebar"},
+            {"pane_id":"w1:p78","tab_id":"w1:t1","terminal_title_stripped":"vim","focused":true}]}}"#;
+        let opened = r#"{"id":"cli:plugin","result":{"pane_id":"w1:p9"}}"#;
+        let mut runner = FakeRunner::new(vec![Ok(list.into()), Ok(opened.into())]);
+        let mut herdr = FakeHerdr::default();
+        let msg = dock(&mut runner, &mut herdr, &cfg(Side::Right)).unwrap();
+        assert!(msg.contains("opened sidebar pane w1:p9"), "got: {msg}");
+        assert!(herdr.log.borrow().is_empty(), "nothing focused");
+        assert_eq!(
+            runner.calls[1],
+            "plugin pane open --plugin herdr-feedr --entrypoint feedr-sidebar \
+             --placement split --direction right --target-pane w1:p78"
+        );
     }
 
     /// A pane found via `focused: true` in `pane list`, to split beside.
@@ -1350,15 +1411,16 @@ mod tests {
     }
 
     #[test]
-    fn find_sidebar_pane_requires_exact_marker_match() {
+    fn sidebar_lookup_requires_exact_marker_match() {
         // A pane titled by e.g. an editor session on a file whose name
         // happens to contain the marker string must NOT be mistaken for the
         // running sidebar (rider on Task 13 review). Put the false-positive
         // candidate first so a `.contains()`-based match would pick it.
         let list = r#"{"id":"x","result":{"panes":[
-            {"pane_id":"w1:p1","terminal_title_stripped":"vim feedr-sidebar-notes.md"},
+            {"pane_id":"w1:p1","terminal_title_stripped":"vim feedr-sidebar-notes.md","focused":true},
             {"pane_id":"w1:p2","terminal_title_stripped":"feedr-sidebar"}]}}"#;
-        assert_eq!(find_sidebar_pane(list), Some("w1:p2".to_string()));
+        let focused = FocusedTab::from_list(list).unwrap();
+        assert_eq!(focused.sidebar, Some("w1:p2".to_string()));
     }
 
     // --- Plan 3: auto_dock_for_tab (tab.created event hook) ----------------

@@ -19,7 +19,7 @@ The design is in [docs/SPEC.md](docs/SPEC.md).
 herdr plugin install Adroz/herdr-feedr
 ```
 
-herdr clones the repo, runs `scripts/fetch-or-build.sh`, and registers the `feedr-sidebar` pane plus two actions: `open-feedr` (open or focus the sidebar, docked to the configured side, left by default) and `toggle-feedr` (close if open, else open). Then install the agent skill (see [Teach your agent](#teach-your-agent) below).
+herdr clones the repo, runs `scripts/fetch-or-build.sh`, and registers the `feedr-sidebar` pane plus two actions: `open-feedr` (open or focus the current tab's sidebar, docked to the configured side, left by default) and `toggle-feedr` (close the current tab's sidebar if open, else open one). Then install the agent skill (see [Teach your agent](#teach-your-agent) below).
 
 `fetch-or-build.sh` downloads the prebuilt binary released for this version on macOS (Apple silicon or Intel) and x86_64 Linux, and verifies its SHA-256. A [Rust toolchain](https://rustup.rs) is only needed on fallback: when there's no prebuilt for your platform (e.g. Linux arm64) or the download or checksum fails, it says why and runs `cargo build --release` instead.
 

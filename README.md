@@ -239,7 +239,10 @@ a live marker when herdr can see that session — no marker means "not visible",
 
 Two hooks keep work threads honest (SPEC §10.5). `SessionStart` tells a resumed session which
 thread it is on, with the thread's goal and last report, so it carries on instead of starting a
-new one. `Stop` blocks a session from stopping when it pushed, opened a PR or commented after its
+new one. A new session in a herdr pane whose last thread is still open (after `/clear`, say) is
+told to ask you whether to continue that thread or park it; a session with no thread at all gets
+one line suggesting `feedr thread start` when it is a piece of work with an outcome. `Stop`
+blocks a session from stopping when it pushed, opened a PR or commented after its
 last `feedr thread report`, or when its last report still says `agent-working`. A session with no
 thread that took no outward action stops freely, so a quick question makes no thread.
 

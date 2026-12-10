@@ -610,7 +610,13 @@ impl ThreadsPanel {
                     self.clamp_cursor();
                 }
                 Some(Row::Thread(i)) => {
-                    self.card = Some(self.shown[i].thread.id.clone());
+                    let t = &self.shown[i].thread;
+                    let id = t.id.clone();
+                    // Opening the card is the human seeing a goal change.
+                    if t.goal_change_unseen() {
+                        self.runner.feedr(&["thread", "seen", &id]);
+                    }
+                    self.card = Some(id);
                     self.card_scroll = 0;
                 }
                 Some(Row::Evidence(_)) | None => {}

@@ -42,13 +42,29 @@ fn reason_text(r: Reason) -> &'static str {
     r.text()
 }
 
-/// The row's short reason, and whether it is a stale warning: the
+/// The row's short reason, and whether it is a stale warning: `goal
+/// changed` first while the human hasn't seen a goal change, then the
 /// forced-state reasons, else the first stale flag's why, else what the
 /// newest report says the thread waits on or why it is parked. A thread
 /// facts can't check reads `unverified` before that. The row's group already
 /// names its state, so the reason never repeats it: with nothing to add it
 /// is empty.
 pub fn reason(s: &Shown) -> (String, bool) {
+    let (text, stale) = state_reason(s);
+    // A goal change the human hasn't seen leads, until they open the card.
+    if !s.thread.goal_change_unseen() {
+        (text, stale)
+    } else if text.is_empty() {
+        ("goal changed".into(), stale)
+    } else {
+        (format!("goal changed · {text}"), stale)
+    }
+}
+
+/// The reason from the thread's state alone: a running gate, the forced
+/// reasons, a stale flag, or what the report says; `unverified` first when
+/// nothing checks the thread.
+fn state_reason(s: &Shown) -> (String, bool) {
     // While a gate check runs, the row says so (yellow if stale; the card
     // says why).
     if s.resolved.state == ClaimedState::ReadyToClose
@@ -452,6 +468,11 @@ fn card_lines(
     let mut l = vec![Line::raw(""), label("Goal")];
     for x in wrap(&s.thread.goal, w) {
         l.push(plain(x));
+    }
+    if s.thread.goal_changed() {
+        for x in wrap(&format!("first goal: {}", s.thread.first_goal()), w) {
+            l.push(label(&x));
+        }
     }
     // Forced to needs you, the report's waiting-on is out of date: say
     // what forced it instead.

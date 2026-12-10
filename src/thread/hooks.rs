@@ -28,6 +28,10 @@ struct HookInput {
     transcript_path: Option<PathBuf>,
     #[serde(default)]
     stop_hook_active: bool,
+    /// SessionStart's `startup`, `resume`, `clear` or `compact`: only the
+    /// wording depends on it.
+    #[serde(default)]
+    source: Option<String>,
 }
 
 fn read_input(input: impl std::io::Read) -> Result<HookInput> {
@@ -62,17 +66,69 @@ pub fn session_start(store: &Store, input: impl std::io::Read) -> Result<()> {
         attach(store, &id, &me)?;
     }
     let threads = open_threads(store, &me)?;
-    if threads.is_empty() {
-        return Ok(());
-    }
+    let text = if !threads.is_empty() {
+        context(&threads)
+    } else {
+        let in_pane = match super::current_pane() {
+            Some(pane) => pane_thread(store, &pane)?,
+            None => None,
+        };
+        match in_pane {
+            Some(t) => pane_context(&t, &me, h.source.as_deref()),
+            None => NO_THREAD.to_string(),
+        }
+    };
     let out = json!({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": context(&threads),
+            "additionalContext": text,
         }
     });
     println!("{out}");
     Ok(())
+}
+
+/// What a session on no thread, in a pane with no open thread, is told.
+const NO_THREAD: &str = "This session is on no work thread. If it is a piece of work with an \
+     outcome, start a thread now: `feedr thread start \"<one-sentence outcome>\"`; a quick \
+     question needs none.";
+
+/// The open thread whose newest attached session ran in herdr pane `pane`;
+/// of several, the one whose session was attached last.
+fn pane_thread(store: &Store, pane: &str) -> Result<Option<Thread>> {
+    Ok(store
+        .list_live()?
+        .into_iter()
+        .filter(|t| t.claim().is_some_and(|c| !c.state.is_final()))
+        .filter_map(|t| {
+            let s = t.newest_session()?;
+            let at = s.attached_at;
+            (s.pane.as_deref() == Some(pane)).then_some((at, t))
+        })
+        .max_by(|(a, x), (b, y)| a.cmp(b).then(y.id.cmp(&x.id)))
+        .map(|(_, t)| t))
+}
+
+/// What a new session in a pane whose last thread is `t` is told: ask the
+/// user whether to continue that thread or park it.
+fn pane_context(t: &Thread, me: &AgentRef, source: Option<&str>) -> String {
+    // pane_thread keeps only threads with a claim.
+    let state = t.claim().map(|c| c.state.to_string()).unwrap_or_default();
+    let when = match source {
+        Some("clear") => " before /clear",
+        Some("compact") => " before the compaction",
+        Some("resume") => " before this session resumed",
+        _ => "",
+    };
+    let id = &t.id;
+    format!(
+        "This pane's last work thread{when} was {id} ({state}, goal \"{goal}\"), and this \
+         session is not on it. Before any work, ask the user one line: continue it, or park \
+         it? Continue: `feedr thread attach {id} session:{me}`. New work: `feedr thread park \
+         {id} --reason \"cleared for new work\"`, then `feedr thread start \"<one-sentence \
+         outcome>\"` for the new goal.",
+        goal = t.goal,
+    )
 }
 
 /// Attach `session` to thread `id`, as an `attach` log entry by the session.
@@ -87,6 +143,7 @@ fn attach(store: &Store, id: &str, session: &AgentRef) -> Result<()> {
     }
     let by = Author::Session(session.clone());
     t.attach(ev.clone(), now, &by);
+    t.record_pane(session, super::current_pane().as_deref());
     t.push(now, &by, Entry::Attach { evidence: ev });
     store.save(&lock, &t)
 }

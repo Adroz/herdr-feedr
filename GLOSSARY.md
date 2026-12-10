@@ -63,6 +63,9 @@ A thread with no evidence facts can check (no PR, ticket or deploy), so nothing 
 **Gate**:
 The checks a ready-to-close thread passes before it can be done: a fresh-eyes review and a verify run, in fresh sessions.
 
+**First goal**:
+The goal a thread started with. When the goal is changed later, the card shows the first goal under the current one, and the row reads `goal changed` until the human opens the card.
+
 **Priority**:
 An optional slug linking a thread to one goal in the human's priorities list. Separate from a thread's tags.
 _Avoid_: Today (the feed's focus flag)

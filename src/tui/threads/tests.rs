@@ -1424,3 +1424,73 @@ fn the_back_row_stays_on_top_while_a_tall_card_scrolls() {
     d.click(0, 0);
     assert_eq!(d.screen(), list);
 }
+
+// --- Goal changes (SPEC §10.2) -----------------------------------------------
+
+/// "Add retry", waiting on me, whose goal an agent changed after it started.
+fn add_retry_with_goal_changed() -> Thread {
+    let mut t = add_retry_waiting_on_me(ClaimedState::WaitingOnMe);
+    t.goal = "Add retry and backoff to every network client".into();
+    t.push(
+        ago(60),
+        &agent(),
+        Entry::Goal {
+            from: "Add retry to the upload client".into(),
+            to: t.goal.clone(),
+        },
+    );
+    t
+}
+
+#[test]
+fn a_changed_goal_reads_goal_changed_on_the_row_until_its_card_opens() {
+    let mut d = Driver::threads(&[add_retry_with_goal_changed()], 46, 24);
+    let screen = d.screen();
+    let at = screen
+        .iter()
+        .position(|l| l.starts_with("▌Add retry and backoff"))
+        .unwrap_or_else(|| panic!("{screen:#?}"));
+    assert!(
+        screen[at + 1].starts_with("▌goal changed · "),
+        "{:?}",
+        screen[at + 1]
+    );
+    down(&mut d, 1);
+    enter(&mut d);
+    assert_eq!(d.thread_runs(), ["feedr thread seen add-retry"]);
+    insta::assert_snapshot!("threads_card_goal_changed_46", d.screen().join("\n"));
+    let card = d.screen();
+    assert!(
+        card.contains(&"first goal: Add retry to the upload client".to_string()),
+        "{card:#?}"
+    );
+
+    // The seen entry lands in the store; the row drops `goal changed` but
+    // the card still shows the first goal.
+    d.key(KeyCode::Esc, KeyModifiers::NONE);
+    let mut seen = add_retry_with_goal_changed();
+    seen.push(ago(0), &Author::Me, Entry::GoalSeen);
+    d.write_thread(&seen);
+    d.push(AppEvent::ThreadsChanged);
+    let screen = d.screen();
+    assert!(
+        !screen.iter().any(|l| l.contains("goal changed")),
+        "{screen:#?}"
+    );
+    enter(&mut d);
+    assert_eq!(d.thread_runs().len(), 1, "a seen change is not sent again");
+    assert!(d.screen().iter().any(|l| l.starts_with("first goal:")));
+}
+
+#[test]
+fn a_goal_never_changed_shows_no_first_goal_and_runs_nothing() {
+    let mut d = Driver::threads(
+        &[add_retry_waiting_on_me(ClaimedState::WaitingOnMe)],
+        46,
+        24,
+    );
+    down(&mut d, 1);
+    enter(&mut d);
+    assert!(d.thread_runs().is_empty());
+    assert!(!d.screen().iter().any(|l| l.starts_with("first goal")));
+}

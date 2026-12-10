@@ -157,28 +157,35 @@ fn home_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("cannot find your home directory ($HOME is unset)"))
 }
 
+/// `feedr skill install [--refresh-only]`: install or refresh both skills
+/// from this binary, printing what was done. Also run by
+/// `feedr thread overseer reload`.
+pub(crate) fn install_skills(refresh_only: bool) -> Result<()> {
+    let home = home_dir()?;
+    for action in skill::install(&home, refresh_only)? {
+        match action {
+            skill::Action::Wrote(p) => println!("wrote {}", p.display()),
+            skill::Action::Linked { link, target } => {
+                println!("linked {} -> {}", link.display(), target.display())
+            }
+            skill::Action::LeftAlone(p) => {
+                println!("left {} alone (already a symlink)", p.display())
+            }
+            skill::Action::SkippedNotInstalled(p) => {
+                println!(
+                    "skipped {} (not installed; run without --refresh-only)",
+                    p.display()
+                )
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_skill(command: &SkillCmd) -> Result<()> {
     let home = home_dir()?;
     match command {
-        SkillCmd::Install { refresh_only } => {
-            for action in skill::install(&home, *refresh_only)? {
-                match action {
-                    skill::Action::Wrote(p) => println!("wrote {}", p.display()),
-                    skill::Action::Linked { link, target } => {
-                        println!("linked {} -> {}", link.display(), target.display())
-                    }
-                    skill::Action::LeftAlone(p) => {
-                        println!("left {} alone (already a symlink)", p.display())
-                    }
-                    skill::Action::SkippedNotInstalled(p) => {
-                        println!(
-                            "skipped {} (not installed; run without --refresh-only)",
-                            p.display()
-                        )
-                    }
-                }
-            }
-        }
+        SkillCmd::Install { refresh_only } => install_skills(*refresh_only)?,
         SkillCmd::Status => {
             let rows = skill::status(&home);
             if rows.is_empty() {
@@ -295,43 +302,7 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     if let Cmd::ReviveSidebars { fit, wait } = &command {
-        let cfg = config::load_sidebar_config(&config::default_config_dir());
-        let exe = std::env::current_exe()?;
-        // The binary lives at <plugin root>/target/release/feedr.
-        let plugin_root = std::env::var_os("HERDR_PLUGIN_ROOT")
-            .map(std::path::PathBuf::from)
-            .or_else(|| exe.ancestors().nth(3).map(std::path::Path::to_path_buf))
-            .ok_or_else(|| anyhow::anyhow!("revive-sidebars: cannot locate the plugin root"))?;
-        let mut runner = crate::tui::dock::HerdrCli::from_env();
-        let mut client = crate::tui::socket::UnixSocketClient::from_env();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(*wait);
-        let mut sent = crate::tui::dock::Sent::new();
-        loop {
-            let (sent_now, pending) = crate::tui::dock::revive_sidebars(
-                &mut runner,
-                &mut client,
-                &cfg,
-                &plugin_root,
-                &exe,
-                *fit,
-                &mut sent,
-                std::time::Instant::now(),
-            )?;
-            for pane_id in &sent_now {
-                println!("relaunching sidebar in pane {pane_id}");
-            }
-            // With a wait, a pane just typed into is checked again on the
-            // next pass: it is done once it carries a feedr title.
-            let settled = sent_now.is_empty() && pending.is_empty();
-            if settled || std::time::Instant::now() >= deadline {
-                for pane_id in &pending {
-                    println!("left pane {pane_id} alone: not an idle shell, or still starting");
-                }
-                println!("revive-sidebars: {} relaunched", sent.len());
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
+        return revive_until_settled(*fit, *wait);
     }
     if let Cmd::Skill { command } = &command {
         return run_skill(command);
@@ -461,6 +432,55 @@ pub fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `feedr revive-sidebars`: relaunch the sidebar, the threads pane and (with
+/// `[threads] overseer = true`) the overseer in panes left as bare shells,
+/// polling up to `wait` seconds for shells still starting up. Also run by
+/// `feedr thread overseer ensure` to launch the overseer it opened.
+pub(crate) fn revive_until_settled(fit: bool, wait: u64) -> Result<()> {
+    let config_dir = config::default_config_dir();
+    let cfg = config::load_sidebar_config(&config_dir);
+    let threads = config::load_threads_config(&config_dir);
+    let overseer = threads.overseer.then(|| threads.overseer_command());
+    let exe = std::env::current_exe()?;
+    // The binary lives at <plugin root>/target/release/feedr.
+    let plugin_root = std::env::var_os("HERDR_PLUGIN_ROOT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| exe.ancestors().nth(3).map(std::path::Path::to_path_buf))
+        .ok_or_else(|| anyhow::anyhow!("revive-sidebars: cannot locate the plugin root"))?;
+    let mut runner = crate::tui::dock::HerdrCli::from_env();
+    let mut client = crate::tui::socket::UnixSocketClient::from_env();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+    let mut sent = crate::tui::dock::Sent::new();
+    loop {
+        let (sent_now, pending) = crate::tui::dock::revive_sidebars(
+            &mut runner,
+            &mut client,
+            &cfg,
+            &plugin_root,
+            &exe,
+            fit,
+            overseer,
+            &mut sent,
+            std::time::Instant::now(),
+        )?;
+        for pane_id in &sent_now {
+            println!("relaunching pane {pane_id}");
+        }
+        // With a wait, a pane just typed into is checked again on the
+        // next pass: it is done once it carries a feedr title (the
+        // overseer: once herdr sees its agent).
+        let settled = sent_now.is_empty() && pending.is_empty();
+        if settled || std::time::Instant::now() >= deadline {
+            for pane_id in &pending {
+                println!("left pane {pane_id} alone: not an idle shell, or still starting");
+            }
+            println!("revive-sidebars: {} relaunched", sent.len());
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 #[cfg(test)]

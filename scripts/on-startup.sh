@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# herdr-plugin.toml's `[[startup]]` hook: start the facts puller, then bring the sidebars
-# back after a herdr restart.
+# herdr-plugin.toml's `[[startup]]` hook: start the facts puller, bring the sidebars back
+# after a herdr restart, then make sure the managed overseer pane exists.
 #
 # The puller (`feedr thread puller`, SPEC §10.3) runs in the background, detached from this
 # hook, and pulls GitHub every 2 minutes. Only one runs at a time: a second exits at once, so
@@ -18,6 +18,14 @@
 # boot with ~35 tabs took longer than 120 s for every shell to go idle, so shells left
 # over when the wait runs out are picked up by on-tab-focused.sh.
 #
+# Then `feedr thread overseer ensure` (SPEC §10.10): with `[threads] overseer = true` it opens
+# the overseer pane, in a new unfocused tab, unless a pane labelled `feedr overseer` exists.
+# It runs after the revive and under the same lock, so a restored overseer (relaunched by
+# revive-sidebars, or still a starting shell) counts as present and never gets a twin.
+# When herdr resumed the overseer's Claude session itself (`resume_agents_on_restore`), its
+# watch died with the old server: ensure finds the agent idle with no `feedr thread watch`
+# running and sends it the reload prompt. With the overseer off it does nothing.
+#
 # The puller starts before the lock is taken, so it starts even when another run holds
 # the lock and this hook exits without reviving. No `exec`: the lock (revive-lock.sh)
 # is released when this script exits.
@@ -31,3 +39,4 @@ nohup "$feedr_bin" thread puller </dev/null >/dev/null 2>&1 &
 
 take_revive_lock || { echo "revive-sidebars: another run holds the lock"; exit 0; }
 "$feedr_bin" revive-sidebars --wait 300
+"$feedr_bin" thread overseer ensure

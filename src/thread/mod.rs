@@ -14,6 +14,7 @@ pub mod goto;
 pub mod hooks;
 pub mod live;
 pub mod matching;
+pub mod overseer;
 pub mod priorities;
 pub mod puller;
 pub mod resolve;

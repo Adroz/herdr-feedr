@@ -166,29 +166,50 @@ pub fn revive_sidebars(
     plugin_root: &std::path::Path,
     exe: &std::path::Path,
     fit: bool,
+    overseer: Option<&str>,
     sent: &mut Sent,
     now: std::time::Instant,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let list = runner.run(&["pane", "list"])?;
     let v: Value = serde_json::from_str(&list).unwrap_or(Value::Null);
     let result = v.get("result").unwrap_or(&v);
-    let candidates: Vec<(String, &str)> = result_entries(result)
+    // (pane id, line to type, is a sidebar)
+    let candidates: Vec<(String, String, bool)> = result_entries(result)
         .into_iter()
         .filter(|e| !has_feedr_title(e))
-        .filter(|e| {
-            e.get("cwd")
-                .and_then(Value::as_str)
-                .is_some_and(|cwd| same_dir(std::path::Path::new(cwd), plugin_root))
-        })
         .filter_map(|e| {
+            let pane_id = e.get("pane_id")?.as_str()?.to_string();
             let label = e.get("label")?.as_str()?;
+            if label == crate::thread::overseer::LABEL {
+                // The overseer's cwd is wherever it was opened. A pane herdr
+                // already sees an agent in is running.
+                let command = overseer?;
+                if e.get("agent").is_some_and(|a| !a.is_null()) {
+                    return None;
+                }
+                let resume = crate::thread::overseer::resume_id(e, command);
+                let line = crate::thread::overseer::launch_line(command, resume);
+                return Some((pane_id, line, false));
+            }
+            let in_root = e
+                .get("cwd")
+                .and_then(Value::as_str)
+                .is_some_and(|cwd| same_dir(std::path::Path::new(cwd), plugin_root));
             let (_, sub) = REVIVED_PANES.iter().find(|(l, _)| *l == label)?;
-            Some((e.get("pane_id")?.as_str()?.to_string(), *sub))
+            // Leading space keeps the line out of shell history where the
+            // shell is set up for that; single quotes survive a path with spaces.
+            in_root.then(|| {
+                (
+                    pane_id,
+                    format!(" exec '{}' {sub}", exe.display()),
+                    *sub == "sidebar",
+                )
+            })
         })
         .collect();
 
     let (mut sent_now, mut pending) = (Vec::new(), Vec::new());
-    for (pane_id, sub) in candidates {
+    for (pane_id, exec_cmd, is_sidebar) in candidates {
         let idle = runner
             .run(&["pane", "process-info", "--pane", &pane_id])
             .is_ok_and(|out| is_idle_shell(&out));
@@ -196,9 +217,6 @@ pub fn revive_sidebars(
             pending.push(pane_id);
             continue;
         }
-        // Leading space keeps the line out of shell history where the
-        // shell is set up for that; single quotes survive a path with spaces.
-        let exec_cmd = format!(" exec '{}' {sub}", exe.display());
         // `Some(true)` when the screen shows the `exec` line, `None` when it
         // can't be read.
         let mut on_screen = || {
@@ -229,7 +247,7 @@ pub fn revive_sidebars(
         };
         runner.run(&["pane", "run", &pane_id, &exec_cmd])?;
         sent.insert(pane_id.clone(), (now, sends + 1));
-        if fit && sub == "sidebar" {
+        if fit && is_sidebar {
             // Best-effort, like every other sizing path.
             let _ = fit_width(runner, herdr, cfg, &pane_id);
         }
@@ -886,6 +904,7 @@ mod tests {
             std::path::Path::new("/plug"),
             std::path::Path::new("/plug/target/release/feedr"),
             false,
+            None,
             sent,
             now,
         )
@@ -999,6 +1018,105 @@ mod tests {
         // Out of attempts.
         let (sent_now, _, _) = second_pass(5, MAX_SENDS, "");
         assert!(sent_now.is_empty());
+    }
+
+    /// A restored session: an overseer pane herdr kept a Claude session id
+    /// for (p8, cwd is wherever the overseer ran), one it has none for (p9),
+    /// and one whose agent is running (p10).
+    fn overseer_list() -> &'static str {
+        r#"{"result":{"panes":[
+            {"pane_id":"w1:p8","label":"feedr overseer","cwd":"/home/me/threads","agent":null,
+             "agent_session":{"agent":"claude","kind":"id","source":"herdr:claude","value":"abc-123"}},
+            {"pane_id":"w1:p9","label":"feedr overseer","cwd":"/home/me","agent":null,"agent_session":null},
+            {"pane_id":"w1:p10","label":"feedr overseer","cwd":"/home/me","agent":"claude",
+             "agent_session":{"agent":"claude","kind":"id","source":"herdr:claude","value":"live-1"}}]}}"#
+    }
+
+    fn revive_overseer(
+        runner: &mut FakeRunner,
+        overseer: Option<&str>,
+    ) -> (Vec<String>, Vec<String>) {
+        revive_sidebars(
+            runner,
+            &mut FakeHerdr::default(),
+            &cfg(Side::Left),
+            std::path::Path::new("/plug"),
+            std::path::Path::new("/plug/target/release/feedr"),
+            false,
+            overseer,
+            &mut Sent::new(),
+            std::time::Instant::now(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn revive_resumes_a_restored_overseer_or_starts_a_fresh_one() {
+        let mut runner = FakeRunner::new(vec![
+            Ok(overseer_list().into()),
+            Ok(proc_info("-zsh", 7, 7)),
+            Ok("me@host ~/threads % ".into()), // pane read p8
+            Ok(String::new()),                 // pane run p8
+            Ok(proc_info("zsh", 9, 9)),
+            Ok("me@host ~ % ".into()), // pane read p9
+            Ok(String::new()),         // pane run p9
+        ]);
+        let (sent_now, pending) = revive_overseer(&mut runner, Some("claude"));
+        assert_eq!(sent_now, ["w1:p8", "w1:p9"]);
+        assert!(
+            pending.is_empty(),
+            "a pane running its agent is done, not pending"
+        );
+        let runs: Vec<&String> = runner
+            .calls
+            .iter()
+            .filter(|c| c.starts_with("pane run"))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                &format!(
+                    "pane run w1:p8  exec claude --resume 'abc-123' '{}'",
+                    crate::thread::overseer::RESTART_PROMPT
+                ),
+                &format!(
+                    "pane run w1:p9  exec claude '{}'",
+                    crate::thread::overseer::START_PROMPT
+                ),
+            ]
+        );
+        assert!(
+            !runner.calls.iter().any(|c| c.contains("w1:p10")),
+            "a live agent is never probed"
+        );
+    }
+
+    #[test]
+    fn revive_leaves_overseer_panes_alone_when_the_overseer_is_off() {
+        let mut runner = FakeRunner::new(vec![Ok(overseer_list().into())]);
+        let (sent_now, pending) = revive_overseer(&mut runner, None);
+        assert!(sent_now.is_empty() && pending.is_empty());
+        assert_eq!(runner.calls, ["pane list"]);
+    }
+
+    #[test]
+    fn revive_starts_a_fresh_overseer_when_the_saved_session_is_another_agents() {
+        // The session herdr kept is a claude one; the configured command isn't
+        // claude, so `--resume` would mean nothing to it.
+        let mut runner = FakeRunner::new(vec![
+            Ok(overseer_list().into()),
+            Ok(proc_info("-zsh", 7, 7)),
+            Ok(String::new()),
+            Ok(String::new()),
+            Ok(proc_info("vim", 9, 8)),
+        ]);
+        let (sent_now, pending) = revive_overseer(&mut runner, Some("my-agent --fast"));
+        assert_eq!(sent_now, ["w1:p8"]);
+        assert_eq!(pending, ["w1:p9"]);
+        assert!(runner.calls.contains(&format!(
+            "pane run w1:p8  exec my-agent --fast '{}'",
+            crate::thread::overseer::START_PROMPT
+        )));
     }
 
     #[test]

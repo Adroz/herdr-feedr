@@ -260,7 +260,7 @@ pub fn herdr_bin_from_env() -> String {
 /// First string value under `key` anywhere in a JSON value. Response
 /// envelopes vary between the socket and the CLI wrapper; the research doc
 /// pins fields, not nesting — so search structurally.
-pub(crate) fn find_string_field(v: &Value, key: &str) -> Option<String> {
+pub fn find_string_field(v: &Value, key: &str) -> Option<String> {
     match v {
         Value::Object(map) => {
             if let Some(Value::String(s)) = map.get(key) {

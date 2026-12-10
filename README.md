@@ -82,27 +82,27 @@ command = "herdr-feedr.toggle-feedr"
 
 ## Work threads pane
 
-`feedr threads` shows your open work threads (recorded with `feedr thread …`, see `docs/SPEC.md` §10) grouped by state: Needs you, Ready to close, Waiting on others, Agent working, Parked and Unclaimed evidence. The top line counts what needs you and what is working. Open it from herdr with the manifest's `feedr-threads` pane:
+`feedr threads` shows your open work threads (recorded with `feedr thread …`, see `docs/SPEC.md` §10) grouped by state: Needs you, Ready to close, Waiting on others, Agent working, Parked and Unclaimed evidence. The top line says how old the pulled facts are; each group header counts its threads. Open it from herdr with the manifest's `feedr-threads` pane:
 
 ```sh
 herdr plugin pane open --plugin herdr-feedr --entrypoint feedr-threads
 ```
 
-or run `feedr threads` in any pane. Each thread takes two lines: its goal, then a short reason and how long ago it was last reported on.
+or run `feedr threads` in any pane. Each thread takes two or three lines: its goal (up to two lines), then how long ago it was last reported on, after a short reason when there is one that its group doesn't already say.
 
 | Key | Does |
 |---|---|
 | `↑`/`↓` (`k`/`j`) | Move the cursor |
 | `Tab` | Jump to the next group |
 | `Enter` | On a group header: open or close the group. On a thread: open its recall card |
-| `Esc` | Leave the recall card |
+| `Esc` | Leave the recall card (or click `← Esc` at its top left) |
 | `r` | Re-pull the thread's PRs from GitHub now (`feedr thread pull <id>`) |
 | `o` | Open the thread's PR in the browser |
 | `a` | On unclaimed evidence: pick a thread to attach it to (`feedr thread attach <id> <evidence>`) |
 | `d` | On unclaimed evidence: dismiss it until something new happens on it (`feedr thread dismiss <evidence>`) |
 | `q` | Quit |
 
-The recall card shows the thread's state and age, who it waits on, its goal, progress, next step, last report, its pulled facts and sessions. The rest of the key map (`p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread or the facts change.
+The recall card shows the thread's state and age, its goal, who it waits on, progress (not while it needs you), next step, its pulled facts, sessions and last report. The rest of the key map (`p`, `s`, `R`) is reserved: those keys do nothing until their features land. The pane reloads when a thread or the facts change.
 
 ### GitHub facts
 

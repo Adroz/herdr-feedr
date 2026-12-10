@@ -2,15 +2,15 @@
 source: src/tui/stack/tests.rs
 expression: "s.join(\"\\n\")"
 ---
-1 need you · 0 working
+no facts yet
 
 ▾ Needs you 1
 ▌Add retry
-▌unverified · needs you    30m
+▌unverified                30m
 
 ▾ Ready to close 1
 ▌Docs: install
-▌unverified · ready to clo… 1h
+▌unverified                 1h
 
 ── ▼ feed ────────────────────
 [ ] Alpha

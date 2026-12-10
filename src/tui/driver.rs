@@ -415,6 +415,13 @@ impl Driver {
         self.terminal.backend().buffer()[(x, y)].fg
     }
 
+    /// Whether the cell is drawn reversed (the cursor's highlight).
+    pub fn cell_reversed(&self, x: u16, y: u16) -> bool {
+        self.terminal.backend().buffer()[(x, y)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    }
+
     pub fn feed_path(&self) -> &Path {
         &self.app.feed_path
     }

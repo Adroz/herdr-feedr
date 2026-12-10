@@ -50,7 +50,7 @@ fn line_of(d: &Driver, text: &str) -> usize {
 fn stacked_draws_threads_above_a_divider_above_the_feed() {
     let d = Driver::stacked(FEED, &threads(), 30, 20);
     let s = d.screen();
-    assert!(s[0].contains("1 need you"), "{s:#?}");
+    assert_eq!(s[2], "▾ Needs you 1", "{s:#?}");
     let divider = line_of(&d, "─");
     assert!(line_of(&d, "Add retry") < divider);
     assert!(line_of(&d, "[ ] Alpha") > divider);
@@ -79,7 +79,7 @@ fn keys_go_to_the_feed_until_shift_tab_focuses_the_threads() {
     // ↓ and Enter move in the threads list and open a card.
     d.key(KeyCode::Down, KeyModifiers::NONE);
     d.key(KeyCode::Enter, KeyModifiers::NONE);
-    assert!(d.screen()[0].contains("Esc back"), "{:#?}", d.screen());
+    assert!(d.screen()[0].starts_with("← Esc"), "{:#?}", d.screen());
     assert!(
         d.screen().iter().any(|l| l.contains("[ ] Alpha")),
         "feed still shown"
@@ -110,6 +110,18 @@ fn a_click_focuses_the_panel_under_it_and_feed_clicks_land_on_feed_rows() {
 }
 
 #[test]
+fn a_click_on_the_card_back_control_goes_back_in_the_stack() {
+    let mut d = Driver::stacked(FEED, &threads(), 30, 20);
+    d.key(KeyCode::BackTab, KeyModifiers::SHIFT);
+    d.key(KeyCode::Down, KeyModifiers::NONE);
+    let list = d.screen();
+    d.key(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(d.screen()[0].starts_with("← Esc"), "{:#?}", d.screen());
+    d.click(2, 0);
+    assert_eq!(d.screen(), list);
+}
+
+#[test]
 fn dragging_the_divider_moves_it_and_a_new_sidebar_keeps_it() {
     let mut d = Driver::stacked(FEED, &threads(), 30, 20);
     let from = line_of(&d, "─") as u16;
@@ -136,7 +148,7 @@ fn t_switches_between_the_stack_and_the_feed_alone_and_keeps_the_divider() {
     d.key(KeyCode::Char('t'), KeyModifiers::NONE);
     let s = d.screen();
     assert_eq!(s[0], "[ ] Alpha", "{s:#?}");
-    assert!(!s.iter().any(|l| l.contains("need you") || l.contains('─')));
+    assert!(!s.iter().any(|l| l.contains("Needs you") || l.contains('─')));
     // The feed alone takes the keys: `a` creates.
     d.key(KeyCode::Char('a'), KeyModifiers::NONE);
     assert!(d.screen().iter().any(|l| l.contains("New item")));
@@ -144,7 +156,7 @@ fn t_switches_between_the_stack_and_the_feed_alone_and_keeps_the_divider() {
 
     d.key(KeyCode::Char('t'), KeyModifiers::NONE);
     assert_eq!(line_of(&d, "─"), 7, "{:#?}", d.screen());
-    assert!(d.screen()[0].contains("1 need you"));
+    assert_eq!(d.screen()[2], "▾ Needs you 1");
 }
 
 #[test]
@@ -166,5 +178,5 @@ fn the_hidden_threads_panel_reads_nothing_until_t_shows_it() {
     assert_eq!(d.screen()[0], "[ ] Alpha");
     d.key(KeyCode::Char('t'), KeyModifiers::NONE);
     assert!(d.threads_dir().is_dir(), "watched once shown");
-    assert!(d.screen()[0].contains("need you"), "{:#?}", d.screen());
+    assert_eq!(d.screen()[0], "no facts yet", "{:#?}", d.screen());
 }

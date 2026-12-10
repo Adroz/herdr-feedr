@@ -127,6 +127,9 @@ working, not an obstacle to route around.
   the human's business, not part of working the feed.
 - `feedr thread …` records work threads, which are separate from the feed. Use it only
   when the human asks you to report on a thread; `feedr thread --help` lists its verbs.
+  When you `feedr thread start <goal>`, the goal is one sentence that names the outcome,
+  not the activity, and fits two lines of a narrow sidebar: about 90 characters. Good:
+  `Uploads accept .zip files`. Bad: `Working on the upload gate and fixing CI`.
 
 ## A worked example
 

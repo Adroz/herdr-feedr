@@ -276,6 +276,10 @@ pub enum Entry {
         sha: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff_hash: Option<String>,
+        /// Lower heads of a PR stack the check's SHA contains, so the
+        /// check covers them too (SPEC §10.9).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        covers: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         report: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -288,3 +288,57 @@ fn the_overseer_close_checks_done_before_retro_and_runs_done_before_closing_the_
         "Close must run /retro, then `feedr thread done`, then `herdr pane close`"
     );
 }
+
+/// Confirming for the human makes the watch emit that `confirm` too: Close
+/// must not run a second time on the overseer's own confirm.
+#[test]
+fn the_overseer_close_ignores_a_confirm_by_its_own_session() {
+    let close = overseer_close();
+    assert!(
+        close.contains("Ignore a `confirm` event whose `by` is your own session"),
+        "Close must say to ignore a confirm the overseer made itself"
+    );
+}
+
+/// The pane id in the confirm event can be half an hour old by the close.
+#[test]
+fn the_overseer_close_looks_the_pane_up_again_before_closing_it() {
+    let close = overseer_close();
+    let lookup = first_command(close, "herdr agent list", None);
+    let pane_close = first_command(close, "herdr pane close", None);
+    assert!(
+        lookup < pane_close,
+        "Close must look the agent's pane up again before `herdr pane close`"
+    );
+}
+
+/// A push or a report during the retro opens a new round, and `done` then
+/// refuses.
+#[test]
+fn the_overseer_retro_prompt_says_not_to_push_open_prs_or_report() {
+    let close = overseer_close();
+    let retro = close
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("herdr agent prompt") && l.contains("/retro"))
+        .expect("Close types /retro");
+    for must in ["Don't push", "open PRs", "feedr thread report"] {
+        assert!(retro.contains(must), "the /retro prompt must say: {must}");
+    }
+}
+
+/// A stack is gated on its top head, never by asking the human to merge
+/// ungated code first.
+#[test]
+fn the_overseer_gates_a_stack_on_its_top_head_and_records_what_it_covers() {
+    assert!(
+        OVERSEER
+            .lines()
+            .any(|l| l.trim().starts_with("feedr thread gate") && l.contains("--covers")),
+        "the skill must show a gate check that records --covers"
+    );
+    assert!(
+        !OVERSEER.contains("merge or close all but one"),
+        "never tell the human to merge code before it is gated"
+    );
+}

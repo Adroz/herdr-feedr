@@ -17,6 +17,7 @@ pub struct GateArgs {
     pub outcome: GateOutcome,
     pub sha: Option<String>,
     pub diff_hash: Option<String>,
+    pub covers: Vec<String>,
     pub report: Option<String>,
     pub reason: Option<String>,
 }
@@ -25,6 +26,9 @@ pub struct GateArgs {
 pub fn record(store: &Store, id: &str, a: GateArgs, author: &Author) -> Result<()> {
     if a.sha.is_none() && a.diff_hash.is_none() {
         bail!("a gate check needs --sha or --diff-hash (what it checked)");
+    }
+    if !a.covers.is_empty() && a.sha.is_none() {
+        bail!("--covers needs --sha (the top of the stack that contains them)");
     }
     match a.outcome {
         GateOutcome::Pass | GateOutcome::Fail if a.report.is_none() => {
@@ -47,6 +51,7 @@ pub fn record(store: &Store, id: &str, a: GateArgs, author: &Author) -> Result<(
             outcome: a.outcome,
             sha: a.sha,
             diff_hash: a.diff_hash,
+            covers: a.covers,
             report: a.report,
             reason: a.reason,
         },
@@ -77,6 +82,8 @@ pub struct Check {
     pub sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_hash: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,6 +203,7 @@ pub fn latest(t: &Thread) -> Option<Gate> {
                 outcome,
                 sha,
                 diff_hash,
+                covers,
                 report,
                 reason,
             } => {
@@ -204,6 +212,7 @@ pub fn latest(t: &Thread) -> Option<Gate> {
                     outcome: *outcome,
                     sha: sha.clone(),
                     diff_hash: diff_hash.clone(),
+                    covers: covers.clone(),
                     report: report.clone(),
                     reason: reason.clone(),
                     at: s.at,
@@ -295,26 +304,57 @@ pub fn outdated(t: &Thread, ctx: &Context) -> Option<String> {
         return Some("gate passed on an older diff".into());
     }
     // Merged and closed PRs are settled: only an open PR's head can move
-    // on from the gate (a PR with no state fact counts as open). The gate
-    // covers them only when its SHA is every open head, so it covers at
-    // most one open PR.
-    let open_heads = super::facts::checkable(t)
-        .filter(|e| matches!(e, Evidence::Pr { .. }))
-        .filter_map(|e| ctx.facts.get(e))
-        .filter(|e| !matches!(e.pr_state(), Some(PrState::Merged | PrState::Closed)))
-        .flat_map(|e| &e.facts)
-        .filter_map(|f| match f {
-            Fact::Head { sha } => Some(sha.as_str()),
-            _ => None,
-        });
-    let mut uncovered = open_heads.filter(|h| sha.as_deref().is_none_or(|s| !same(h, s)));
-    let h = uncovered.next()?;
+    // on from the gate (a PR with no state fact counts as open, and one
+    // with no head fact, or no facts entry at all, has an unknown head
+    // that nothing covers). The gate's SHA must be one open head (the top
+    // of a stack), and every other open head must be covered by every
+    // check in the round (`--covers`: the overseer checked it is an
+    // ancestor of the SHA).
+    let mut open: Vec<(&Evidence, Option<&str>)> = Vec::new();
+    for e in super::facts::checkable(t).filter(|e| matches!(e, Evidence::Pr { .. })) {
+        let entry = ctx.facts.get(e);
+        if entry.is_some_and(|x| matches!(x.pr_state(), Some(PrState::Merged | PrState::Closed))) {
+            continue;
+        }
+        let head = entry
+            .into_iter()
+            .flat_map(|x| &x.facts)
+            .find_map(|f| match f {
+                Fact::Head { sha } => Some(sha.as_str()),
+                _ => None,
+            });
+        open.push((e, head));
+    }
     let on = match (sha, hash) {
         (Some(s), _) => short_sha(s).to_string(),
         (None, Some(d)) => format!("diff {}", short_sha(d)),
         (None, None) => "no SHA".to_string(),
     };
-    Some(format!("gate passed on {on}, head now {}", short_sha(h)))
+    if let Some((e, _)) = open.iter().find(|(_, h)| h.is_none()) {
+        return Some(format!(
+            "gate passed on {on}, PR {} head unknown (unverified)",
+            pr_name(e)
+        ));
+    }
+    let heads: Vec<&str> = open.iter().filter_map(|(_, h)| *h).collect();
+    let is_sha = |h: &str| sha.as_deref().is_some_and(|s| same(h, s));
+    let covered = |h: &str| g.checks.iter().all(|c| c.covers.iter().any(|x| same(h, x)));
+    if let Some(h) = heads.iter().find(|h| !is_sha(h) && !covered(h)) {
+        return Some(format!("gate passed on {on}, head now {}", short_sha(h)));
+    }
+    // Every head is covered, but the gate must also sit on one: the top.
+    if !heads.is_empty() && !heads.iter().any(|h| is_sha(h)) {
+        return Some(format!("gate passed on {on}, which is no open PR's head"));
+    }
+    None
+}
+
+/// A PR evidence as `owner/repo#12`.
+fn pr_name(e: &Evidence) -> String {
+    match e {
+        Evidence::Pr { repo, number } => format!("{repo}#{number}"),
+        other => other.to_string(),
+    }
 }
 
 /// Stale rule 5: a passed gate whose SHA or diff hash is no longer the

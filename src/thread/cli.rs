@@ -141,6 +141,10 @@ pub enum ThreadCmd {
         /// A hash of the uncommitted diff the check ran on
         #[arg(long)]
         diff_hash: Option<String>,
+        /// The head of a lower PR in a stack that --sha contains (repeat
+        /// for each)
+        #[arg(long)]
+        covers: Vec<String>,
         /// The check's report (required for pass and fail)
         #[arg(long)]
         report: Option<String>,
@@ -565,6 +569,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             outcome,
             sha,
             diff_hash,
+            covers,
             report,
             reason,
         } => {
@@ -573,6 +578,7 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
                 outcome,
                 sha,
                 diff_hash,
+                covers,
                 report,
                 reason,
             };
@@ -1049,6 +1055,7 @@ fn entry_text(e: &Entry) -> String {
             diff_hash,
             report,
             reason,
+            ..
         } => format!(
             "gate {}",
             super::gate::check_text(

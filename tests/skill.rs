@@ -244,3 +244,47 @@ fn the_overseer_verify_falls_back_to_run_not_a_no_recipe_pass() {
         "the overseer's verify step must name Claude Code's `run` skill as its fallback"
     );
 }
+
+/// The overseer skill's `## Close` section, up to the next `## `.
+fn overseer_close() -> &'static str {
+    let start = OVERSEER
+        .find("\n## Close")
+        .expect("the overseer skill has a Close section");
+    let rest = &OVERSEER[start + 1..];
+    // Search past this section's own `## ` for the next one.
+    let after_heading = "## ".len();
+    let end = rest[after_heading..]
+        .find("\n## ")
+        .map_or(rest.len(), |i| i + after_heading);
+    &rest[..end]
+}
+
+/// The first line of `close` that runs a command starting with `needle`
+/// and not containing `unless`, by its line number.
+fn first_command(close: &str, needle: &str, unless: Option<&str>) -> usize {
+    close
+        .lines()
+        .map(str::trim)
+        .position(|l| l.starts_with(needle) && unless.is_none_or(|u| !l.contains(u)))
+        .unwrap_or_else(|| panic!("Close never runs `{needle}`"))
+}
+
+/// The gate trial closed an agent's pane on a confirm that `done` then
+/// refused. Close checks `done` before the retro, and closes the pane only
+/// after `done` succeeded.
+#[test]
+fn the_overseer_close_checks_done_before_retro_and_runs_done_before_closing_the_pane() {
+    let close = overseer_close();
+    let dry_run = first_command(close, "feedr thread done --dry-run", None);
+    let retro = first_command(close, "herdr agent prompt", None);
+    let done = first_command(close, "feedr thread done ", Some("--dry-run"));
+    let pane_close = first_command(close, "herdr pane close", None);
+    assert!(
+        dry_run < retro,
+        "Close must run `feedr thread done --dry-run` before /retro"
+    );
+    assert!(
+        retro < done && done < pane_close,
+        "Close must run /retro, then `feedr thread done`, then `herdr pane close`"
+    );
+}

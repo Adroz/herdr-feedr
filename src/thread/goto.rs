@@ -28,8 +28,21 @@ impl std::fmt::Display for Went {
 
 /// Focus the pane of the newest attached session herdr has live, or resume
 /// the newest attached session in a new tab. "Newest" is by attach time.
-pub fn goto(t: &Thread, live: &Live, herdr: &mut dyn Herdr) -> Result<Went> {
+/// `live` is `None` when herdr's agent list couldn't be read: a live
+/// session then looks gone, and resuming it would run it twice, so goto
+/// resumes nothing.
+pub fn goto(t: &Thread, live: Option<&Live>, herdr: &mut dyn Herdr) -> Result<Went> {
     let sessions = t.sessions();
+    let Some(live) = live else {
+        match sessions.first() {
+            None => bail!("thread {} has no session to go to", t.id),
+            Some(s) => bail!(
+                "herdr's agent list is unavailable, so feedr can't tell whether {s} \
+                 is live; it resumes nothing. If it isn't live, resume manually: {}",
+                crate::tui::socket::resume_hint(s)
+            ),
+        }
+    };
     if let Some((session, pane_id)) = sessions
         .iter()
         .find_map(|s| live.agent(s).map(|a| (s.clone(), a.pane_id.clone())))
@@ -96,7 +109,7 @@ mod tests {
         fake.reply("agent.focus", json!({"type": "ok"}));
         let mut c = client(&fake);
         let l = live(&mut c);
-        let went = goto(&thread(), &l, &mut c).unwrap();
+        let went = goto(&thread(), Some(&l), &mut c).unwrap();
         assert_eq!(went.to_string(), "focused claude:new in w1:p7");
         let focus = fake.requests_for("agent.focus");
         assert_eq!(focus.len(), 1);
@@ -111,7 +124,7 @@ mod tests {
         fake.reply("agent.focus", json!({"type": "ok"}));
         let mut c = client(&fake);
         let l = live(&mut c);
-        let went = goto(&thread(), &l, &mut c).unwrap();
+        let went = goto(&thread(), Some(&l), &mut c).unwrap();
         assert_eq!(went.to_string(), "focused claude:old in w1:p3");
     }
 
@@ -126,7 +139,7 @@ mod tests {
         fake.reply("agent.start", json!({"type": "ok"}));
         let mut c = client(&fake);
         let l = live(&mut c);
-        let went = goto(&thread(), &l, &mut c).unwrap();
+        let went = goto(&thread(), Some(&l), &mut c).unwrap();
         assert_eq!(went.to_string(), "resumed claude:new in a new tab");
         let start = fake.requests_for("agent.start");
         assert_eq!(start[0]["params"]["pane_id"], "w1:p9");
@@ -135,16 +148,37 @@ mod tests {
     }
 
     #[test]
+    fn goto_without_herdrs_agent_list_resumes_nothing() {
+        let fake = FakeHerdrSocket::start();
+        fake.reply(
+            "tab.create",
+            json!({"tab": {"tab_id": "w1:t9"}, "pane_id": "w1:p9"}),
+        );
+        let mut c = client(&fake);
+        let e = goto(&thread(), None, &mut c).unwrap_err();
+        assert!(
+            e.to_string().contains("herdr's agent list is unavailable"),
+            "{e}"
+        );
+        assert!(
+            e.to_string()
+                .contains("resume manually: claude --resume new"),
+            "{e}"
+        );
+        assert!(fake.requests_for("tab.create").is_empty());
+    }
+
+    #[test]
     fn goto_without_sessions_or_herdr_says_why() {
         let fake = FakeHerdrSocket::start();
         let mut c = client(&fake);
         let mut t = thread();
         t.evidence.clear();
-        let e = goto(&t, &Live::default(), &mut c).unwrap_err();
+        let e = goto(&t, None, &mut c).unwrap_err();
         assert_eq!(e.to_string(), "thread add-retry has no session to go to");
 
         // herdr refuses the resume: the error carries the manual command.
-        let e = goto(&thread(), &Live::default(), &mut c).unwrap_err();
+        let e = goto(&thread(), Some(&Live::default()), &mut c).unwrap_err();
         assert!(
             e.to_string()
                 .contains("resume manually: claude --resume new"),

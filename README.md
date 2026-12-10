@@ -184,9 +184,10 @@ own name). It turns one long-lived Claude session into the work-threads overseer
 session in its own herdr pane and tell it to be the overseer. It follows `feedr thread watch`
 (thread reports, ready-to-close claims, confirms and herdr agent status, as NDJSON), gates each
 ready-to-close claim with a fresh-eyes review and `/verify` in fresh subagents, sends failed
-findings back to the working agent, and after you `feedr thread confirm <id>` runs `/retro`,
-closes the agent's pane and marks the thread done. Retro findings go to the thread's scratch dir
-and a findings queue (`[threads] findings_queue`, default `findings.md` in the threads dir).
+findings back to the working agent, and after you `feedr thread confirm <id>` (refused until
+the gate passed) runs `/retro`, marks the thread done and closes the agent's pane. Retro
+findings go to the thread's scratch dir and a findings queue (`[threads] findings_queue`,
+default `findings.md` in the threads dir).
 
 To keep the overseer open for good, turn on the managed overseer:
 

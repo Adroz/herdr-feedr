@@ -217,7 +217,6 @@ fn archived_threads_keep_their_evidence_so_it_is_never_unclaimed() {
         "2026-12-01T10:00:00+11:00",
         &["Ship it", "--evidence", "pr:acme/widgets#12"],
     );
-    ok(me_at(h, "2026-12-01T10:00:00+11:00").args(["confirm", &id]));
     ok(me_at(h, "2026-12-01T10:00:00+11:00").args(["park", &id, "--reason", "dropped"]));
     ok(me_at(h, LATER).args(["archive", "--done-before", "2026-12-10"]));
     seed_facts(

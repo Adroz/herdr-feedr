@@ -159,6 +159,10 @@ pub enum ThreadCmd {
         /// and the confirm are still needed
         #[arg(long)]
         force: bool,
+        /// Check whether done would succeed, and write nothing: exits
+        /// non-zero with the reason when it wouldn't
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Move done and parked threads to the archive
     Archive {
@@ -576,19 +580,18 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
             tokens::push_from_cli(&store, clock::now()?);
         }
         ThreadCmd::Confirm { id } => {
-            super::gate::confirm(&store, &id, &author(None, false)?)?;
-            tokens::push_from_cli(&store, clock::now()?);
-        }
-        ThreadCmd::Done { id, force } => {
             let facts = load_facts(&store);
-            // The gate's checks need only the facts, not herdr.
-            let ctx = Context {
-                now: clock::now()?,
-                facts: &facts,
-                live: None,
-            };
-            super::gate::done(&store, &id, &ctx, &author(None, false)?, force)?;
+            let ctx = gate_context(&facts)?;
+            super::gate::confirm(&store, &id, &ctx, &author(None, false)?)?;
             tokens::push_from_cli(&store, ctx.now);
+        }
+        ThreadCmd::Done { id, force, dry_run } => {
+            let facts = load_facts(&store);
+            let ctx = gate_context(&facts)?;
+            super::gate::done(&store, &id, &ctx, &author(None, false)?, force, dry_run)?;
+            if !dry_run {
+                tokens::push_from_cli(&store, ctx.now);
+            }
         }
         ThreadCmd::Archive { done_before } => {
             let before = parse_date(&done_before, "--done-before")?;
@@ -619,8 +622,8 @@ pub fn run(cmd: ThreadCmd) -> Result<()> {
         ThreadCmd::Goto { id } => {
             let t = store.load(&id)?;
             let mut herdr = UnixSocketClient::from_env();
-            let live = Live::query(&mut herdr, clock::now()?).unwrap_or_default();
-            println!("{}", goto::goto(&t, &live, &mut herdr)?);
+            let live = Live::query(&mut herdr, clock::now()?);
+            println!("{}", goto::goto(&t, live.as_ref(), &mut herdr)?);
         }
         ThreadCmd::Watch => super::watch::run(&store)?,
         ThreadCmd::Overseer {
@@ -801,11 +804,30 @@ fn check_report(id: String, state: ClaimedState, n: Narrative) -> Result<Report>
     })
 }
 
+/// What `confirm` and `done` check the gate against: the facts, not
+/// herdr.
+fn gate_context(facts: &FactsCache) -> Result<Context<'_>> {
+    Ok(Context {
+        now: clock::now()?,
+        facts,
+        live: None,
+    })
+}
+
 fn read_batch(input: impl std::io::Read) -> Result<Vec<Report>> {
     let entries: Vec<BatchEntry> = serde_json::from_reader(input)
         .map_err(|e| anyhow!("report --batch reads a JSON list of entries on stdin: {e}"))?;
     if entries.is_empty() {
         bail!("report --batch got no entries");
+    }
+    // Each entry loads its thread on its own, so a second entry for one
+    // thread would overwrite the first.
+    let mut ids = std::collections::HashSet::new();
+    if let Some(e) = entries.iter().find(|e| !ids.insert(e.id.as_str())) {
+        bail!(
+            "report --batch names thread {} twice; give each thread one entry",
+            e.id
+        );
     }
     entries
         .into_iter()

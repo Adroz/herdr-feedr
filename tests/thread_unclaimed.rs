@@ -475,15 +475,14 @@ fn pull_re_pulls_a_pr_the_thread_owns_by_its_branch() {
 fn a_thread_with_a_branch_tag_has_a_diff_and_needs_a_gate_to_be_done() {
     let home = tempfile::tempdir().unwrap();
     let id = start(home.path(), &["Add retry", "--tag", "branch:add-retry"]);
-    let mut me = common::feedr_in(home.path());
-    me.env("FEEDR_NOW", NOW).arg("thread");
-    ok(me.args(["confirm", &id]));
-    let mut me = common::feedr_in(home.path());
-    me.env("FEEDR_NOW", NOW)
-        .args(["thread", "done", &id])
-        .assert()
-        .failure()
-        .stderr(contains("has no passed gate"));
+    for verb in ["confirm", "done"] {
+        let mut me = common::feedr_in(home.path());
+        me.env("FEEDR_NOW", NOW)
+            .args(["thread", verb, &id])
+            .assert()
+            .failure()
+            .stderr(contains("no passed gate"));
+    }
 }
 
 /// A ticket card's newest comment for me is new activity too (SPEC §10.6).

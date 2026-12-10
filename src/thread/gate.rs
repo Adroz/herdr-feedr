@@ -4,7 +4,7 @@
 //! its failed rounds and whether it may be done are all read from the
 //! `gate`, `confirm` and `report` entries in its log.
 
-use super::facts::Fact;
+use super::facts::{Fact, PrState};
 use super::resolve::{Context, Flow, Reason, Resolved, Stale, StaleRule};
 use super::store::Store;
 use super::{clock, Author, ClaimedState, Entry, Evidence, GateCheck, GateOutcome, Thread, Time};
@@ -294,27 +294,27 @@ pub fn outdated(t: &Thread, ctx: &Context) -> Option<String> {
     {
         return Some("gate passed on an older diff".into());
     }
-    let sha = sha.as_deref()?;
-    let heads: Vec<&str> = t
-        .evidence
-        .iter()
-        .filter(|a| matches!(a.evidence, Evidence::Pr { .. }))
-        .filter_map(|a| ctx.facts.get(&a.evidence))
+    // Merged and closed PRs are settled: only an open PR's head can move
+    // on from the gate (a PR with no state fact counts as open). The gate
+    // covers them only when its SHA is every open head, so it covers at
+    // most one open PR.
+    let open_heads = super::facts::checkable(t)
+        .filter(|e| matches!(e, Evidence::Pr { .. }))
+        .filter_map(|e| ctx.facts.get(e))
+        .filter(|e| !matches!(e.pr_state(), Some(PrState::Merged | PrState::Closed)))
         .flat_map(|e| &e.facts)
         .filter_map(|f| match f {
             Fact::Head { sha } => Some(sha.as_str()),
             _ => None,
-        })
-        .collect();
-    match heads.as_slice() {
-        [] => None,
-        hs if hs.iter().any(|h| same(h, sha)) => None,
-        [h, ..] => Some(format!(
-            "gate passed on {}, head now {}",
-            short_sha(sha),
-            short_sha(h)
-        )),
-    }
+        });
+    let mut uncovered = open_heads.filter(|h| sha.as_deref().is_none_or(|s| !same(h, s)));
+    let h = uncovered.next()?;
+    let on = match (sha, hash) {
+        (Some(s), _) => short_sha(s).to_string(),
+        (None, Some(d)) => format!("diff {}", short_sha(d)),
+        (None, None) => "no SHA".to_string(),
+    };
+    Some(format!("gate passed on {on}, head now {}", short_sha(h)))
 }
 
 /// Stale rule 5: a passed gate whose SHA or diff hash is no longer the
@@ -331,9 +331,9 @@ pub(super) fn gate_outdated(t: &Thread, ctx: &Context, out: &mut Resolved) -> Fl
 
 /// `feedr thread confirm <id>`: log the human's confirm. A session the
 /// thread holds as evidence can't confirm it: a thread never closes on its
-/// own agent's word.
-pub fn confirm(store: &Store, id: &str, author: &Author) -> Result<()> {
-    let now = clock::now()?;
+/// own agent's word. Nor can anyone confirm a thread whose gate `done`
+/// would refuse, so a confirm always means "close it now".
+pub fn confirm(store: &Store, id: &str, ctx: &Context, author: &Author) -> Result<()> {
     let lock = store.lock()?;
     let mut t = store.load(id)?;
     t.ensure_open()?;
@@ -348,7 +348,11 @@ pub fn confirm(store: &Store, id: &str, author: &Author) -> Result<()> {
             );
         }
     }
-    t.push(now, author, Entry::Confirm);
+    super::matching::fill_joined(std::slice::from_mut(&mut t), &store.list_all()?, ctx.facts);
+    if let Some(why) = gate_blocker(&t, ctx) {
+        bail!("thread {id} can't be confirmed: {why}");
+    }
+    t.push(ctx.now, author, Entry::Confirm);
     store.save(&lock, &t)
 }
 
@@ -378,31 +382,28 @@ fn confirmed(t: &Thread) -> bool {
     yes
 }
 
+/// Why the gate keeps `t` from being done, if it does: a thread with a
+/// diff needs a passed, current round that is not outdated.
+fn gate_blocker(t: &Thread, ctx: &Context) -> Option<String> {
+    if !has_diff(t) {
+        return None;
+    }
+    match current(t).map(|g| g.status) {
+        None => Some("no passed gate since its newest report".into()),
+        Some(Status::Passed) => outdated(t, ctx),
+        Some(Status::Failed) => Some("its gate failed".into()),
+        Some(Status::Blocked) => Some("its gate is blocked".into()),
+        Some(Status::Gating) => Some("its gate is gating".into()),
+    }
+}
+
 /// Why `t` can't be done yet, if it can't: a thread with a diff needs a
 /// passed, current gate, and every thread needs a confirm, both after its
 /// newest report.
 pub fn done_blocker(t: &Thread, ctx: &Context) -> Option<String> {
     let id = &t.id;
-    if has_diff(t) {
-        match current(t).map(|g| g.status) {
-            None => {
-                return Some(format!(
-                    "thread {id} has no passed gate since its newest report"
-                ))
-            }
-            Some(Status::Passed) => {}
-            Some(s) => {
-                let how = match s {
-                    Status::Failed => "its gate failed",
-                    Status::Blocked => "its gate is blocked",
-                    _ => "its gate is gating",
-                };
-                return Some(format!("thread {id} can't be done: {how}"));
-            }
-        }
-        if let Some(why) = outdated(t, ctx) {
-            return Some(format!("thread {id} can't be done: {why}"));
-        }
+    if let Some(why) = gate_blocker(t, ctx) {
+        return Some(format!("thread {id} can't be done: {why}"));
     }
     if !confirmed(t) {
         return Some(format!(
@@ -430,8 +431,16 @@ pub fn facts_blocker(t: &Thread, ctx: &Context) -> Option<String> {
 }
 
 /// `feedr thread done <id>`: append a `done` report, if the facts, the
-/// gate and the confirm allow it. `force` skips only the facts.
-pub fn done(store: &Store, id: &str, ctx: &Context, author: &Author, force: bool) -> Result<()> {
+/// gate and the confirm allow it. `force` skips only the facts; `dry_run`
+/// checks and writes nothing.
+pub fn done(
+    store: &Store,
+    id: &str,
+    ctx: &Context,
+    author: &Author,
+    force: bool,
+    dry_run: bool,
+) -> Result<()> {
     let lock = store.lock()?;
     let mut t = store.load(id)?;
     t.ensure_open()?;
@@ -439,6 +448,9 @@ pub fn done(store: &Store, id: &str, ctx: &Context, author: &Author, force: bool
     let facts = if force { None } else { facts_blocker(&t, ctx) };
     if let Some(why) = facts.or_else(|| done_blocker(&t, ctx)) {
         bail!("{why}");
+    }
+    if dry_run {
+        return Ok(());
     }
     t.push(
         ctx.now,

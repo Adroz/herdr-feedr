@@ -33,7 +33,7 @@ export default class FeedrProto extends View {
   init(_p, cx) {
     const p = props() ?? {};
     this.variant = p.variant ?? "C"; this.part = p.part ?? null; this.overlay = p.overlay ?? null;
-    this.items = []; this.threads = []; this.view = "feed"; this.stacked = true; this.at = 0; this.open = null; this.note = "loading…";
+    this.items = []; this.threads = []; this.view = "feed"; this.stacked = false; this.at = 0; this.open = null; this.note = "loading…";
     this.h = cx.focus_handle();
     if (checking()) return;
     const dir = `${home()}/Library/Application Support/herdr-feedr`;

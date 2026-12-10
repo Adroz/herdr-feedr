@@ -410,7 +410,7 @@ fn has_diff(t: &Thread) -> bool {
 }
 
 /// Whether a confirm follows the newest report.
-fn confirmed(t: &Thread) -> bool {
+pub fn confirmed(t: &Thread) -> bool {
     let mut yes = false;
     for s in t.entries() {
         match s.entry {
@@ -423,8 +423,9 @@ fn confirmed(t: &Thread) -> bool {
 }
 
 /// Why the gate keeps `t` from being done, if it does: a thread with a
-/// diff needs a passed, current round that is not outdated.
-fn gate_blocker(t: &Thread, ctx: &Context) -> Option<String> {
+/// diff needs a passed, current round that is not outdated. `confirm`
+/// refuses while this says why.
+pub fn gate_blocker(t: &Thread, ctx: &Context) -> Option<String> {
     if !has_diff(t) {
         return None;
     }

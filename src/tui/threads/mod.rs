@@ -104,6 +104,8 @@ pub enum ThreadAction {
     Attach,
     /// `d`: dismiss unclaimed evidence (SPEC §10.6).
     Dismiss,
+    /// `c`: confirm a thread ready to close, after a y/n (SPEC §10.9).
+    Confirm,
     /// `p`: prompt the thread's agent (reserved for steering).
     Prompt,
     /// `s`: start a session on the thread (reserved for steering).
@@ -119,25 +121,27 @@ pub fn built(a: ThreadAction) -> bool {
     match a {
         Up | Down | NextGroup | Open | Back | Quit => true,
         Goto | Repull | OpenPr => true,
-        Attach | Dismiss => true,
+        Attach | Dismiss | Confirm => true,
         Prompt | StartSession | Refresh => false,
     }
 }
 
 /// The card's key hints, in the order they are shown: only built keys.
 /// `a` and `d` act on unclaimed evidence, not threads: [`UNCLAIMED_HINT`].
-pub fn hints() -> Vec<&'static str> {
+/// `c` is hinted only when the card's thread can be confirmed.
+pub fn hints(confirmable: bool) -> Vec<&'static str> {
     use ThreadAction::*;
     [
         (Goto, "g go to session"),
         (Repull, "r re-pull"),
         (OpenPr, "o open PR"),
+        (Confirm, "c confirm"),
         (Prompt, "p prompt"),
         (StartSession, "s start session"),
         (Refresh, "R refresh"),
     ]
     .into_iter()
-    .filter(|(a, _)| built(*a))
+    .filter(|(a, _)| built(*a) && (*a != Confirm || confirmable))
     .map(|(_, h)| h)
     .collect()
 }
@@ -161,6 +165,7 @@ pub fn translate(ev: &Event) -> Option<ThreadAction> {
         KeyCode::Char('o') => OpenPr,
         KeyCode::Char('a') => Attach,
         KeyCode::Char('d') => Dismiss,
+        KeyCode::Char('c') => Confirm,
         KeyCode::Char('p') => Prompt,
         KeyCode::Char('s') => StartSession,
         KeyCode::Char('R') => Refresh,
@@ -231,6 +236,8 @@ pub struct ThreadsPanel {
     pub unclaimed: Vec<Unclaimed>,
     /// `a`'s thread picker, when open.
     pub picker: Option<Picker>,
+    /// The thread `c` is asking to confirm, while its y/n is shown.
+    pub confirming: Option<String>,
     runner: Box<dyn runner::ThreadRunner>,
     /// herdr's agents and when each session was last seen working
     /// (SPEC §10.4). Kept across a socket drop, so the history survives.
@@ -279,6 +286,7 @@ impl ThreadsPanel {
             facts: FactsCache::default(),
             unclaimed: Vec::new(),
             picker: None,
+            confirming: None,
             runner: Box::new(runner::ProcessRunner),
             live: Live::default(),
             live_known: false,
@@ -568,6 +576,12 @@ impl ThreadsPanel {
             self.run_on_evidence(a);
             return true;
         }
+        if a == ThreadAction::Confirm {
+            if let Some(s) = self.target().filter(|s| self.confirmable(s)) {
+                self.confirming = Some(s.thread.id.clone());
+            }
+            return true;
+        }
         let rows = self.rows();
         let sel = self.selected();
         if self.card.is_some() {
@@ -638,6 +652,43 @@ impl ThreadsPanel {
             Row::Thread(i) => self.shown.get(*i),
             Row::Header(_) | Row::Evidence(_) => None,
         }
+    }
+
+    /// Whether `c` can confirm `s` now: it is in Ready to close, not
+    /// confirmed since its newest report, and its gate lets `confirm`
+    /// through (a passed, current round when it has a diff).
+    pub fn confirmable(&self, s: &Shown) -> bool {
+        let Some(now) = self.resolved_at else {
+            return false;
+        };
+        let ctx = Context {
+            now,
+            facts: &self.facts,
+            live: None,
+        };
+        s.group == Group::ReadyToClose
+            && !crate::thread::gate::confirmed(&s.thread)
+            && crate::thread::gate::gate_blocker(&s.thread, &ctx).is_none()
+    }
+
+    /// The y/n answer to `c`: `y` logs the confirm as the human, which the
+    /// overseer acts on (SPEC §10.10); any other key cancels. A refusal
+    /// (the thread moved on since the prompt) is left in `notice`.
+    pub fn answer_confirm(&mut self, yes: bool, now: Time) {
+        let Some(id) = self.confirming.take() else {
+            return;
+        };
+        if !yes {
+            return;
+        }
+        let ctx = Context {
+            now,
+            facts: &self.facts,
+            live: None,
+        };
+        let done = crate::thread::gate::confirm(&self.store, &id, &ctx, &crate::thread::Author::Me);
+        self.notice = done.err().map(|e| format!("{e:#}"));
+        self.dirty = true;
     }
 
     /// `r`: `feedr thread pull <id>`. `o`: open the newest attached PR.
@@ -750,6 +801,16 @@ pub fn handle_event(app: &mut App, ev: &Event, area: ratatui::layout::Rect) {
             panel.apply(ThreadAction::Back);
         }
         return;
+    }
+    if let Event::Key(k) = ev {
+        if k.kind != KeyEventKind::Release {
+            if let Some(panel) = app.threads.as_mut().filter(|p| p.confirming.is_some()) {
+                panel.notice = None;
+                let yes = matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y'));
+                panel.answer_confirm(yes, app.clock.wall());
+                return;
+            }
+        }
     }
     let Some(action) = translate(ev) else { return };
     if action == ThreadAction::Quit {

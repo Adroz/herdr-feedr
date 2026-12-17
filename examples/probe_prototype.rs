@@ -1,12 +1,13 @@
 //! PROTOTYPE — throwaway. Answers map #106 ticket #107:
 //! "What does a probe row look like, and what does a click do?"
 //!
-//! Four takes on the probe row at the bottom of the feed sidebar, switchable
+//! Five takes on the probe row at the bottom of the feed sidebar, switchable
 //! with ←/→ (or a click on the bar at the bottom):
 //!   A Row + menu   — one row per probe; a click acts, or opens a menu above the row
 //!   B Drawer       — a click opens the row in place; actions are lines in the drawer
 //!   C Chips + card — all probes on one line; a click swaps the list for a card
 //!   D Verb on row  — the right end of the row names what a click there does
+//!   E Row + drawer — THE VERDICT: A's click rule with B's drawer
 //!
 //! Run: cargo run --example probe_prototype
 //!   In a wide terminal the sidebar sits at the left with the full state and the
@@ -51,7 +52,7 @@ const COUNTS: [&str; 3] = ["1 probe", "3 probes", "8, one per state"];
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FAIL: &str = "exit 1 after 5:00. Timed out waiting for the machine to answer on port 22 \
                     (last error: connection refused). Nothing was changed.";
-const VARIANTS: [(&str, &str); 4] = [
+const VARIANTS: [(&str, &str); 5] = [
     (
         "Row + menu",
         "One row per probe. A click runs the action when there is exactly one and it is safe \
@@ -75,6 +76,13 @@ const VARIANTS: [(&str, &str); 4] = [
         "The right end of the row names what a click there does. A click on the name turns to \
          the next choice. Give back arms for 3 s; a second click does it. A failure sits above \
          the rows until clicked.",
+    ),
+    (
+        "Row + drawer (the verdict)",
+        "A click runs the action when there is exactly one and it is safe (take, start). \
+         Otherwise it opens the row in place: detail, one line per action, the give-back \
+         question, a running action and where it began, or why an action failed. A start \
+         begun in another sidebar looks the same on the row.",
     ),
 ];
 
@@ -536,7 +544,7 @@ impl App {
             )
         };
         self.face[i] = 0;
-        if fail && self.variant == 1 {
+        if fail && (self.variant == 1 || self.variant == 4) {
             self.open = Some(i);
             self.confirm = None;
         }
@@ -638,6 +646,7 @@ impl App {
             }
             Hit::Row(i) => match self.variant {
                 0 => self.a_row(i),
+                4 => self.e_row(i),
                 1 => {
                     self.confirm = None;
                     self.open = if self.open == Some(i) { None } else { Some(i) };
@@ -702,6 +711,21 @@ impl App {
     fn set_variant(&mut self, v: usize) {
         self.variant = v;
         self.reset_ui();
+    }
+
+    /// The verdict's rule: one safe action runs; anything else opens the drawer.
+    fn e_row(&mut self, i: usize) {
+        self.confirm = None;
+        if self.open == Some(i) {
+            self.open = None;
+            return;
+        }
+        let p = &self.probes[i];
+        let settled = p.run.is_none() && p.err.is_none() && p.st != St::Unknown;
+        match p.actions().as_slice() {
+            [a] if settled && !a.destroys() => self.begin(i, *a),
+            _ => self.open = Some(i),
+        }
     }
 
     fn a_row(&mut self, i: usize) {
@@ -847,7 +871,7 @@ impl App {
         for i in 0..self.probes.len() {
             let p = &self.probes[i];
             let (cands, rs) = self.right(p);
-            let elsewhere = p.run.as_ref().is_some_and(|r| r.elsewhere);
+            let elsewhere = self.variant == 1 && p.run.as_ref().is_some_and(|r| r.elsewhere);
             let (line, _) = self.fit_row(w, p, &cands, rs, elsewhere);
             v.push(BRow::hit(line, Hit::Row(i)));
             if self.open == Some(i) {
@@ -1189,7 +1213,7 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &mut App) {
     let w = area.width as usize;
     let probes = match app.variant {
         0 => app.rows_a(w),
-        1 => app.rows_b(w),
+        1 | 4 => app.rows_b(w),
         2 => app.rows_c(w),
         _ => app.rows_d(w),
     };
@@ -1431,7 +1455,7 @@ fn scene(variant: usize, k: usize) -> (&'static str, App) {
     let mut a = App::new(if k == 0 { 2 } else { 1 });
     a.variant = variant;
     let open = |a: &mut App, i: usize| match variant {
-        0 | 1 => a.on_hit(Hit::Row(i)),
+        0 | 1 | 4 => a.on_hit(Hit::Row(i)),
         2 => a.on_hit(Hit::Chip(i)),
         _ => a.on_hit(Hit::Name(i)),
     };
@@ -1457,7 +1481,7 @@ fn scene(variant: usize, k: usize) -> (&'static str, App) {
         3 => {
             a.begin(1, Act::Start);
             a.now += 83.0;
-            if variant == 1 || variant == 2 {
+            if variant != 0 && variant != 3 {
                 open(&mut a, 1);
             }
             a.status = None;

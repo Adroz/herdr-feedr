@@ -92,3 +92,14 @@ _Avoid_: Plugin (that is terminal herdr's word), extension, panel
 **Cutover**:
 The one move of the human's daily work from terminal herdr to the Herdr app. Until it, feedr on terminal herdr keeps working; after it, the terminal-only parts of feedr are removed.
 _Avoid_: Migration, switch-over
+
+**Probe**:
+A command from the human's config that feedr runs on a timer to learn the state of something outside feedr, such as a remote dev box. Shown as a row at the bottom of the sidebar. "Probe state" is a plain phrase, not a term.
+_Avoid_: Status (a report's word, and an agent's), check (the gate's word)
+
+**Probe action**:
+A command from the config that changes the probed thing, such as starting it. One runs at a time, across every sidebar.
+_Avoid_: Command, verb
+
+**Destroying action**:
+A probe action that is asked first, because it destroys the probed thing, such as giving it back to a pool.

@@ -78,9 +78,9 @@ Interactions:
   `docs/superpowers/specs/2026-09-16-category-field-design.md`.
 - **`e`** opens the feed file in `$EDITOR` for bulk edits and reordering.
 - **`@agent` sub-line click**: pane open → focus it (`agent.focus`); pane gone → open a new tab resuming that session (kind prefix selects the command, e.g. `claude --resume <id>`).
-- **`«` button** collapses to a ~3-col rail showing `»`; click restores the previous width (implemented as resize — no hide-without-close in plugin v1). Native drag-resize works as on any pane.
+- **`«` button** collapses to a ~3-col rail showing `»`; click restores the previous width; one glyph per probe (§11.4) sits above `»` (implemented as resize — no hide-without-close in plugin v1). Native drag-resize works as on any pane.
 - **Broom button** runs a sweep (§2a).
-- **Bottom-pinned `Done (n)` row**: click opens a read-only modal viewing the `# Done` archive.
+- **Bottom-pinned `Done (n)` row**: click opens a read-only modal viewing the `# Done` archive. Probe rows (§11) sit directly above it.
 - **File button**: view the feed internally (plaintext modal, read-only) or open it externally in `$EDITOR`.
 - **`toggle-feedr`** plugin action (user-bindable, `feedr sidebar --toggle`) fully closes the focused tab's sidebar, or opens one there like the launcher. Other tabs' sidebars are left alone.
 - Refresh is automatic: file-watch on the feed + socket event subscription. No refresh key. The sidebar never steals focus on open.
@@ -99,7 +99,7 @@ Additions ([#22](https://github.com/Adroz/herdr-feedr/issues/22)):
 
 The same binary as the TUI. Subcommands are the machine interface to the feed:
 
-`feedr list` · `feedr show <item>` · `feedr whoami` · `feedr claim <item>` · `feedr unclaim <item>` · `feedr add [--agent-owned] <title>` · `feedr review <item> --note <line>` · `feedr done <item>` · `feedr sweep` · `feedr skill install|status` · `feedr thread <verb>` (work threads, §10)
+`feedr list` · `feedr show <item>` · `feedr whoami` · `feedr claim <item>` · `feedr unclaim <item>` · `feedr add [--agent-owned] <title>` · `feedr review <item> --note <line>` · `feedr done <item>` · `feedr sweep` · `feedr skill install|status` · `feedr thread <verb>` (work threads, §10) · `feedr probe act|dismiss` (hidden, the sidebar's; §11.6)
 
 - `claim` writes `[~]` and stamps `@agent(<kind>:<session-id>)`. The agent ref resolves in order: `--agent <kind>:<id>` > `FEEDR_AGENT` > `herdr pane current` (only when `HERDR_ENV=1`) > `CLAUDE_CODE_SESSION_ID` → `claude:<uuid>` — the last verified identical to herdr's `agent_session.value`, so the common case needs no socket call and identity also resolves outside herdr. When none yields an id, `claim` fails non-zero naming the sources tried; it never claims untagged, because an unlinked claim is a dead link the sidebar can't jump from.
 - `whoami` prints the resolved ref and its source.
@@ -390,3 +390,140 @@ The skill isn't unit-tested (its effects are the CLI's); `tests/skill.rs` checks
 **Focus.** One panel has the keys: the feed when the sidebar starts or `t` shows the stack. `Shift+Tab` moves the keys to the other panel, and a left click on a panel focuses it. The divider names the focused panel: `── ▲ threads ──` or `── ▼ feed ──`. Keys go to the focused panel's own map, so `a` creates a feed item when the feed has the keys and is attach (§10.6) when the threads do. `q` quits from either. Mouse events go to the panel under the pointer; a click in the threads panel focuses it, and on the card's back control also goes back to the list (§10.2).
 
 **Divider.** Press on the divider and drag to move it; it moves with the pointer and stays where it is released. Each panel keeps at least 3 rows (threads) and 5 rows (feed) while the pane has room. The position is kept as the threads panel's share of the pane's height, so it survives a resize, `t` hiding the stack, and a restart: it is written on release to `sidebar-state.json` in feedr's config dir (`{"divider": 0.35}`). A missing or unreadable file starts the divider at half the height.
+
+## 11. Probes ([#106](https://github.com/Adroz/herdr-feedr/issues/106))
+
+A **probe** is a command from the human's config that feedr runs on a timer to learn the state of something outside feedr, such as a remote dev box. Each probe is a row at the bottom of the sidebar, and a click on the row can run a **probe action**: a command from the config that changes the probed thing. feedr knows nothing about any one thing: the config names what to run. The row and its clicks were decided in [#107](https://github.com/Adroz/herdr-feedr/issues/107) (variant E of `examples/probe_prototype.rs` on the `prototype/probe-row` branch); the contract in [#108](https://github.com/Adroz/herdr-feedr/issues/108).
+
+### 11.1 Config
+
+`[[probes]]` in `config.toml`, in the order the rows show:
+
+```toml
+[[probes]]
+name = "devbox"
+command = ["~/bin/devbox-probe"]   # argv, no shell
+every = 60                          # seconds; default 60, floor 15
+timeout = 10                        # seconds; default 10
+
+[[probes.actions]]
+name = "start"
+command = ["~/bin/devbox", "start"]
+when = ["asleep"]                   # the states that offer it
+timeout = 900                       # seconds; default 600
+
+[[probes.actions]]
+name = "give back"
+command = ["~/bin/devbox", "release"]
+when = ["asleep", "up", "broken"]
+destroys = true
+```
+
+- `command` is an argv, run without a shell. A leading `~/` in any element is the home dir. The working dir is the config dir.
+- `name` is unique among probes, and an action's `name` is unique within its probe. `when` lists states from §11.2 (`none`, `asleep`, `up`, `broken`); an action is offered only while the probe's state is in its `when`.
+- `destroys = true` makes a **destroying action**, which is asked first (§11.5). Every other action is safe.
+- A probe or action that doesn't read (no name, an empty command, an unknown state in `when`, a duplicate name) is warned about on stderr and left out; the rest still load. `every` under 15 is read as 15. No `[[probes]]` means no probe rows and no probe runs.
+- The config is read again on every tick, so a probe added, changed or removed takes effect without a restart.
+
+### 11.2 What a probe prints
+
+One JSON line on stdout:
+
+```json
+{"state": "none"|"asleep"|"up"|"broken", "detail"?: "one line", "since"?: "<RFC 3339>"}
+```
+
+- The four states are fixed: `none` (nothing taken), `asleep`, `up`, `broken` (the probe answered, and the thing is unhealthy).
+- `since` is when that state began. Without it, feedr uses the time it first saw that state, kept across runs.
+- A non-zero exit, a run killed at `timeout`, no line, or a line that isn't this JSON (an unknown `state` included) is **no answer**. Its reason is the last non-empty line of stderr, else `timed out after 10s`, `exit 3`, or `bad output`.
+- **A probe must be cheap and must not change what it looks at.** feedr can't enforce this: it runs what the config says. A probe that wakes an idle machine to ask it whether it is asleep keeps it awake for ever. Ask whatever manages the thing (its cloud API, a control plane, a cached status) instead of the thing itself. A read-only example, which never connects to the box:
+
+  ```sh
+  #!/bin/sh
+  # Ask the provider, not the box: listing instances never wakes one.
+  s=$(mycloud instances show devbox --format '{{.status}}' 2>&1) || { echo "$s" >&2; exit 1; }
+  case "$s" in
+    running)  echo '{"state":"up"}' ;;
+    stopped)  echo '{"state":"asleep"}' ;;
+    "")       echo '{"state":"none"}' ;;
+    *)        echo "{\"state\":\"broken\",\"detail\":\"provider says $s\"}" ;;
+  esac
+  ```
+
+### 11.3 Who runs probes
+
+The **puller process** (§10.3), on a thread of its own with its own cadence, outside the GitHub loop, so a stuck `gh` call never stalls a probe. It runs whether or not `[threads]` is set up. It shares the puller's one-instance lock, its start by the `[[startup]]` hook, and its exit when herdr is gone. `thread puller --once` runs no probes.
+
+- Each probe runs every `every` seconds and is killed at `timeout`. Runs of one probe never overlap: a tick that finds the last run still going is skipped. Probes run one after another or side by side as the build likes, but one slow probe never delays another past its `every`.
+- Probes keep running while an action runs. The row shows the action until it ends.
+- Each tick also checks for a dead action (§11.6).
+
+**State file.** `<config dir>/probes/state.json`, written by the probe thread and by `feedr probe` (§11.6). Every write reads it fresh, changes its part, and renames a temp file over it, under `probes/state.json.lock` (as §6). Its shape is a contract, since tests seed it:
+
+```json
+{
+  "probes": {
+    "<name>": {
+      "probed_at": "<RFC 3339>",
+      "answer"?: {"state", "detail"?, "since", "answered_at"},
+      "no_answer"?: {"reason", "at"}
+    }
+  },
+  "running"?: {"probe", "action", "began_at", "by"},
+  "failed"?: {"probe", "action", "reason", "at", "by"}
+}
+```
+
+`probed_at` is the last run that ended, answered or not. `answer` is the last answer and stays after a no answer, so the drawer can say when the probe last answered. `no_answer` is set by a run that gave no answer and cleared by one that answered. A probe removed from the config is dropped from the file. A file that doesn't read is warned about and treated as empty.
+
+**A dead runner.** When a probe's `probed_at` is older than 3×`every` (or it has no entry), the row shows **no answer**: `not probed for 4m` (`not probed yet`). This is how the sidebar learns the puller is down.
+
+### 11.4 The row
+
+One row per probe, directly above `Done (n)`. Bottom of the sidebar, top to bottom: probe rows, Done, toolbar, status line. In the stack (§10.13) they sit in the feed panel in the same place.
+
+`<glyph> <name> <right text>`. The right text is kept whole and the name is cut with `…`, but the name keeps at least 6 columns: when both don't fit, the right text drops to its short form. Ages are compact (`3h`, `2d`); counts are `m:ss`.
+
+| The row shows | Glyph | Right text (short form) |
+|---|---|---|
+| none | `◌` muted | `none` |
+| asleep | `○` grey | `asleep 3h` (`asleep`) |
+| up | `●` green | `up 2h` (`up`) |
+| broken | `✗` red | `broken` |
+| no answer | `?` yellow | `no answer` (`?`) |
+| an action running | spinner, yellow (red for a destroying action) | `start 1:23` (`1:23`) |
+| an action failed | `!` red | `start failed` (`failed`) |
+
+An action running or failed on that probe wins over its state; no answer wins over a state. The age is from `since`. A running action looks the same on the row whichever sidebar began it.
+
+**The rail.** The collapsed rail (§3) shows one glyph per probe, in the same colours, stacked directly above `»`. A click anywhere on the rail still only restores the width.
+
+### 11.5 Clicks and the drawer
+
+- **A lone safe action runs at once.** When the row is settled (no action running on it, no failure shown, not no answer), offers exactly one action, and that action is safe, a click on the row runs it (§11.6). The glyph becomes a spinner and the right text counts up.
+- **Anything else opens the drawer** in place under the row, pushing the list up. A click on the row again closes it. One drawer is open at a time. Its lines are indented two columns:
+  - **settled**: the detail, wrapped, then one line per offered action in config order: `▸ start`, `▸ give back…` (a destroying action ends in `…`). A probe offering no actions shows only its detail.
+  - **an action running**: `running <action> 1:23`, then `begun here` or `begun in another sidebar`. There is no cancel.
+  - **an action failed**: `<action> failed: <reason>`, wrapped, in red, then `▸ retry <action>` and `▸ dismiss`. In the sidebar that began it (`by` is its own pane id), the drawer opens by itself when the failure appears.
+  - **no answer**: the reason and when the probe last answered (`last answer 12m ago`, or `never answered`), in yellow. No actions.
+- **A destroying action is asked in the drawer.** `▸ give back…` swaps the drawer's lines for `Give back <name>? It is destroyed. Work on it is lost.` (the action's name, capitalised), then `▸ yes, give back`, then `▸ keep it`. `keep it` is the last line, where `▸ give back…` was, so a second click in the same place keeps the thing. A click on `yes` within half a second of the question appearing is ignored. Closing the drawer, or the state moving out of the action's `when`, drops the question.
+- **One action at a time, across every sidebar.** While any action runs, a click on an action (on a row or in a drawer) does nothing to the thing and the status line reads `busy: <action> on <probe> is running. One action at a time`. Opening and closing drawers still works.
+- **Dismiss** clears the failure for every sidebar (§11.6).
+- A sidebar outside herdr has no pane id; it begins actions with `--by` left out, and never counts one as begun here.
+
+A consequence: a taken thing that is asleep offers start and give back, so starting it is two clicks: open the drawer, then start.
+
+### 11.6 Running an action
+
+The sidebar never runs an action itself. A click spawns a detached (`setsid`, no stdin, output to `/dev/null`) `feedr probe act <probe> <action> [--by <pane id>]` and returns at once. That command:
+
+1. Takes `<config dir>/probes/action.lock` without waiting. If it is held, it exits 1 with `busy: <action> on <probe> is running. One action at a time` (the sidebar shows the same words without waiting for it, from `running` in the state file).
+2. Checks that the probe and action exist and that the probe's current state offers the action; if not, it exits 1 and changes nothing (the click raced a state change).
+3. Writes `running` and clears `failed`, then runs the action's command with stdout and stderr to `probes/<probe>.log` (overwritten each action), killed at its `timeout`.
+4. Exit 0: clears `running`, then runs the probe once at once and writes its result, so the row moves on without waiting for the next tick. Otherwise it clears `running` and writes `failed` with the reason: the last non-empty line of stderr, else `timed out after 15m` or `exit 3`.
+
+`feedr probe dismiss <probe>` clears `failed` when it is on that probe. Both subcommands are hidden: they are the sidebar's machinery and not for agents, since an action can destroy what it acts on.
+
+**A dead action.** If `feedr probe act` dies before step 4 (killed, crashed, the machine slept through its timeout), its lock is released but `running` stays. On each tick the probe thread tries `action.lock` without waiting; when it gets the lock and `running` is set, it replaces `running` with `failed`, reason `ended without a result (see probes/<probe>.log)`, and lets the lock go. It shows like any failure: retry or dismiss.
+
+**The sidebar** watches `probes/state.json` as it watches the feed, and redraws on change and once a second while a count is shown.
